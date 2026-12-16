@@ -1,0 +1,14 @@
+{
+  "name": "chess-world",
+  "version": "1.0.0",
+  "description": "Chess World — play chess online or offline with Elo ratings, bots, puzzles, classes, leaderboards and unlockable piece skins.",
+  "main": "server.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node scripts/test-engine.js && node scripts/validate-lessons.js && node scripts/test-server.js",
+    "puzzles": "node scripts/gen-puzzles.js 420"
+  },
+  "engines": { "node": ">=18" }
+}

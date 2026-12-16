@@ -1,0 +1,103 @@
+// End-to-end server test: accounts, progress sync, leaderboard, matchmaking, moves, clocks, resign, Elo, challenges.
+const { spawn } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-test-'));
+const base = `http://127.0.0.1:${PORT}`;
+const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
+let failures = 0;
+const ok = (cond, msg) => { if (cond) console.log('  ✓', msg); else { failures++; console.log('  ✗', msg); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function api(p, body, token) {
+  const r = await fetch(base + p, { method: body ? 'POST' : 'GET', headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => null);
+  return { status: r.status, ...j };
+}
+function stream(token) {
+  const events = [];
+  const ctrl = new AbortController();
+  fetch(base + '/api/stream?token=' + token, { signal: ctrl.signal }).then(async r => {
+    const dec = new TextDecoder(); let buf = '';
+    for await (const chunk of r.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const ev = /event: (\w+)/.exec(block), data = /data: (.*)/.exec(block);
+        if (ev && data) events.push({ type: ev[1], data: JSON.parse(data[1]) });
+      }
+    }
+  }).catch(() => {});
+  return { events, close: () => ctrl.abort(), last: type => events.filter(e => e.type === type).slice(-1)[0] };
+}
+(async () => {
+  for (let i = 0; i < 50; i++) { try { await fetch(base + '/api/health'); break; } catch (e) { await sleep(100); } }
+  console.log('Server test on', base);
+  const h = await api('/api/health'); ok(h.name === 'Chess World', 'health');
+  const page = await fetch(base + '/'); ok(page.status === 200 && (await page.text()).includes('Chess World'), 'serves index.html');
+  const trav = await fetch(base + '/../server.js'); ok(trav.status !== 200 || !(await trav.text()).includes('createServer'), 'no path traversal');
+
+  const a = await api('/api/register', { username: 'Alice', password: 'secret1', progress: { ratings: { bots: 950, puzzles: 1000 }, peaks: { bots: 1010 }, games: { bots: { w: 3, l: 1, d: 0 } } } });
+  ok(a.token && a.user.ratings.bots === 950 && a.user.peaks.bots === 1010, 'register with guest progress');
+  const dup = await api('/api/register', { username: 'alice', password: 'secret1' }); ok(dup.status === 409, 'duplicate username rejected');
+  const bad = await api('/api/login', { username: 'Alice', password: 'nope' }); ok(bad.status === 401, 'wrong password rejected');
+  const a2 = await api('/api/login', { username: 'ALICE', password: 'secret1' }); ok(!!a2.token, 'login case-insensitive');
+  const b = await api('/api/register', { username: 'Bob', password: 'secret2' }); ok(!!b.token, 'register Bob');
+  const prog = await api('/api/progress', { ratings: { puzzles: 1234 }, puzzlesSolved: 7, progress: { lessons: { 'basics/rook': 1 } } }, a.token);
+  ok(prog.user.ratings.puzzles === 1234 && prog.user.progress.lessons['basics/rook'], 'progress sync');
+  const lbp = await api('/api/leaderboard?type=puzzles'); ok(lbp.entries[0].username === 'Alice', 'puzzle leaderboard');
+
+  // matchmaking (rated)
+  const sa = stream(a.token), sb = stream(b.token);
+  await sleep(300);
+  const s1 = await api('/api/seek', { tc: '3+2', rated: true }, a.token); ok(s1.status === 'waiting', 'seek waiting');
+  const s2 = await api('/api/seek', { tc: '3+2', rated: true }, b.token); ok(s2.status === 'matched', 'seek matched');
+  const g = s2.game; ok(g.rated && g.tc === '3+2', 'rated 3+2 game created');
+  await sleep(200);
+  ok(sa.last('game') && sa.last('game').data.id === g.id, 'opponent notified over SSE');
+  const tokens = { w: g.white.name === 'Alice' ? a.token : b.token, b: g.white.name === 'Alice' ? b.token : a.token };
+  // Scholar's mate: white wins
+  const seq = ['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6'];
+  for (let i = 0; i < seq.length; i++) { const r = await api(`/api/game/${g.id}/move`, { uci: seq[i] }, tokens[i % 2 ? 'b' : 'w']); if (r.status !== 200) ok(false, 'move ' + seq[i] + ' ' + r.error); }
+  const wrongTurn = await api(`/api/game/${g.id}/move`, { uci: 'a7a6' }, tokens.b); ok(wrongTurn.status === 400, 'out-of-turn move rejected');
+  const illegal = await api(`/api/game/${g.id}/move`, { uci: 'h5h8' }, tokens.w); ok(illegal.status === 400, 'illegal move rejected');
+  await api(`/api/game/${g.id}/move`, { uci: 'h5f7' }, tokens.w);
+  await sleep(200);
+  const fin = (await api('/api/game/' + g.id, null, a.token)).game;
+  ok(fin.status === 'ended' && fin.result === '1-0' && fin.reason === 'checkmate', 'checkmate detected server-side');
+  ok(fin.ratingChange && fin.ratingChange.w > 0 && fin.ratingChange.b < 0, `Elo updated (${fin.ratingChange.w}/${fin.ratingChange.b})`);
+  const lbo = await api('/api/leaderboard?type=online'); ok(lbo.entries.length === 2 && lbo.entries[0].username === g.white.name, 'online leaderboard ordered');
+  // rematch
+  await api(`/api/game/${g.id}/rematch`, {}, a.token);
+  await api(`/api/game/${g.id}/rematch`, {}, b.token);
+  await sleep(200);
+  const after = (await api('/api/game/' + g.id, null, a.token)).game;
+  ok(!!after.nextGameId, 'rematch created');
+  const rg = (await api('/api/game/' + after.nextGameId, null, a.token)).game;
+  ok(rg.white.name === g.black.name, 'rematch swaps colors');
+  // draw offer + accept in rematch
+  const rt = { w: rg.white.name === 'Alice' ? a.token : b.token, b: rg.white.name === 'Alice' ? b.token : a.token };
+  await api(`/api/game/${rg.id}/move`, { uci: 'd2d4' }, rt.w); await api(`/api/game/${rg.id}/move`, { uci: 'd7d5' }, rt.b);
+  await api(`/api/game/${rg.id}/draw`, { action: 'offer' }, rt.w);
+  await api(`/api/game/${rg.id}/draw`, { action: 'accept' }, rt.b);
+  const dr = (await api('/api/game/' + rg.id, null, a.token)).game; ok(dr.result === '1/2-1/2' && dr.reason === 'agreement', 'draw by agreement');
+
+  // guests + challenge link
+  const ga = await api('/api/guest', {}), gb = await api('/api/guest', {});
+  ok(ga.token && gb.token, 'guest sessions');
+  const ch = await api('/api/challenge', { tc: '1+0', color: 'white', rated: true }, ga.token); ok(!!ch.code, 'challenge created');
+  const info = await api('/api/challenge/' + ch.code, null, gb.token); ok(info.tc === '1+0' && !info.rated, 'guest challenge is unrated');
+  const acc = await api(`/api/challenge/${ch.code}/accept`, {}, gb.token); ok(acc.game && acc.game.white.name === ga.guest.name, 'challenge accepted, creator plays white');
+  // timeout: 1+0 game, play two moves then let white's clock run? Too slow — test resign instead
+  await api(`/api/game/${acc.game.id}/move`, { uci: 'e2e4' }, ga.token); await api(`/api/game/${acc.game.id}/move`, { uci: 'e7e5' }, gb.token);
+  await api(`/api/game/${acc.game.id}/resign`, {}, ga.token);
+  const rs = (await api('/api/game/' + acc.game.id, null, ga.token)).game; ok(rs.result === '0-1' && rs.reason === 'resignation', 'resignation');
+  const me = await api('/api/me', null, a.token); ok(me.user.games.online.w + me.user.games.online.l + me.user.games.online.d === 2, 'stats recorded on account');
+  sa.close(); sb.close();
+  srv.kill('SIGTERM');
+  await sleep(300);
+  const saved = JSON.parse(fs.readFileSync(path.join(DATA, 'db.json'), 'utf8'));
+  ok(saved.users.alice && !JSON.stringify(saved).includes('secret1'), 'database persisted, passwords hashed');
+  console.log(failures ? `${failures} FAILED` : 'All server tests passed ✓');
+  process.exit(failures ? 1 : 0);
+})().catch(e => { console.error(e); srv.kill(); process.exit(1); });

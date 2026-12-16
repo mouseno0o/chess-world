@@ -1,0 +1,490 @@
+/* Chess World — pages: home, play, bots, online lobby, classes, leaderboard, skins, profile, sign-in. */
+(function () {
+  'use strict';
+  const { h, store, btn } = CW;
+  const TCS = [['1+0', 'Bullet'], ['3+0', 'Blitz'], ['3+2', 'Blitz'], ['5+0', 'Blitz'], ['10+0', 'Rapid'], ['10+5', 'Rapid'], ['15+10', 'Rapid'], ['30+0', 'Classical'], ['2+1', 'Bullet']];
+  CW.TCS = TCS;
+
+  function knightSvg() {
+    return '<svg viewBox="0 0 100 100" class="hero-knight"><path fill="#fff" d="M68 77 C70 62 72 46 66 33 C61 22 52 16 43 16.5 L39 8 L34.5 18.5 C27 23 21 33 16.5 44 C14.5 49 17 53.5 22 54 C28 54.5 31.5 50.5 36.5 50 C40.5 49.5 43.5 47 46 44 C44.5 55 37 64 34 77 Z M20 89 Q20 76 32 75 H68 Q80 76 80 89 Z"/></svg>';
+  }
+  function tile(icon, title, sub, href, extra) {
+    const t = h('a', { class: 'tile' + (extra && extra.disabled ? ' disabled' : ''), href }, h('div', { class: 't-icon' }, icon), h('div', { class: 't-title' }, title), h('div', { class: 't-sub' }, sub));
+    if (extra && extra.badge) t.appendChild(h('span', { class: 'badge ' + (extra.badgeCls || 'green') + ' badge' }, extra.badge));
+    return t;
+  }
+  CW.tile = tile;
+
+  function sparkline(values, color) {
+    const v = values.length > 1 ? values : [values[0] || 800, values[0] || 800];
+    const min = Math.min(...v) - 10, max = Math.max(...v) + 10;
+    const pts = v.map((x, i) => `${(i / (v.length - 1)) * 100},${40 - ((x - min) / (max - min)) * 36 - 2}`).join(' ');
+    return h('svg', { class: 'spark', viewBox: '0 0 100 40', preserveAspectRatio: 'none', html: `<polyline points="${pts}" fill="none" stroke="${color || '#4caf7d'}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>` });
+  }
+  CW.sparkline = sparkline;
+
+  function nextSkinCard() {
+    const peak = CW.skins.peak();
+    const next = CW.skins.next();
+    const card = h('div', { class: 'card' });
+    if (!next) { card.appendChild(h('div', null, '👑 ', h('b', null, 'Every skin unlocked!'), ' You are a legend.')); return card; }
+    const prev = [...Pieces.SKINS].reverse().find(s => s.unlock <= peak) || Pieces.SKINS[0];
+    const pct = Math.max(2, Math.min(100, (peak - prev.unlock) / (next.unlock - prev.unlock) * 100));
+    card.appendChild(h('div', { class: 'row' },
+      h('div', { class: 'row', style: { gap: '0' } }, ['k', 'q'].map(t => h('img', { src: Pieces.pieceUrl(next.id, 'w', t), width: 40, height: 40, alt: '', style: { filter: 'grayscale(.6)' } }))),
+      h('div', { style: { flex: 1 } }, h('div', null, 'Next skin: ', h('b', null, next.name), h('span', { class: 'muted small' }, ` — reach ${next.unlock}`)),
+        h('div', { class: 'progress gold', style: { marginTop: '6px' } }, h('i', { style: { width: pct + '%' } })),
+        h('div', { class: 'muted small', style: { marginTop: '4px' } }, `Peak rating ${peak} · ${next.unlock - peak} to go`)),
+      h('a', { class: 'btn btn-sm', href: '#/skins' }, 'Skins')));
+    return card;
+  }
+
+  // ------------------------------------------------------------ HOME
+  CW.route('home', view => {
+    const p = store.profile;
+    const name = store.displayName();
+    const saved = CW.savedBotGame();
+    const hero = h('div', { class: 'hero', html: knightSvg() },
+      h('h1', null, store.isGuest() ? 'Welcome to Chess World' : `Welcome back, ${name}!`),
+      h('p', { class: 'muted' }, store.isGuest() ? 'Play friends online or offline, battle bots, solve puzzles and climb the ranks to unlock new piece skins.' : 'Ready for your next game?'),
+      h('div', { class: 'rating-chips' },
+        [['Online', p.ratings.online, '🌐'], ['Vs Bots', p.ratings.bots, '🤖'], ['Puzzles', p.ratings.puzzles, '🧩']].map(([l, v, i]) =>
+          h('div', { class: 'rchip' }, h('div', { class: 'rl' }, i + ' ' + l), h('div', { class: 'rv' }, String(v))))),
+      store.isGuest() ? h('div', { class: 'row wrap', style: { marginTop: '14px' } }, btn('Create free account', 'btn-primary', () => CW.authModal('register')), btn('Sign in', 'btn-ghost', () => CW.authModal('login'))) : null);
+    view.appendChild(hero);
+    if (saved) {
+      const bot = ChessAI.BOTS.find(b => b.id === saved.botId);
+      if (bot) view.appendChild(h('div', { class: 'banner green', style: { marginBottom: '14px' } }, h('div', { class: 'row wrap' }, h('span', null, `${bot.avatar} You have an unfinished game against `, h('b', null, bot.name), '.'), h('span', { class: 'spacer' }), btn('Continue', 'btn-primary btn-sm', () => CW.go('#/bot/' + bot.id + '?resume=1')))));
+    }
+    const grid = h('div', { class: 'grid grid-3' },
+      tile('🌐', 'Play Online', 'Match with players around the world', '#/play', CW.api.online === false ? { disabled: true, badge: 'Server offline', badgeCls: 'red' } : { badge: CW.api.stats ? `${CW.api.stats.online} online` : null }),
+      tile('🤖', 'Play vs Bots', '8 bots from 250 to 2300', '#/bots'),
+      tile('👥', 'Pass & Play', 'Offline, two players on one device', '#/local'),
+      tile('🧩', 'Puzzles', `Rating ${p.ratings.puzzles} · ${p.puzzlesSolved} solved`, '#/puzzles'),
+      tile('🎓', 'Classes', 'Learn chess step by step', '#/learn'),
+      tile('🏆', 'Leaderboard', 'See the top players', '#/leaderboard'));
+    view.appendChild(grid);
+    view.appendChild(h('h2', { class: 'section-title' }, 'Your progress'));
+    view.appendChild(nextSkinCard());
+    // daily puzzle
+    const day = Math.floor(Date.now() / 864e5);
+    const pz = PUZZLES[day % PUZZLES.length];
+    if (pz) {
+      const mini = h('div', { class: 'mini-board' });
+      const card = h('div', { class: 'card' }, h('div', { class: 'row wrap', style: { alignItems: 'flex-start', gap: '16px' } }, mini,
+        h('div', { style: { flex: 1, minWidth: '200px' } }, h('h3', null, '🗓️ Daily Puzzle'), h('p', { class: 'muted' }, `Rating ${pz.rating} · ${pz.themes.map(t => CW.themeName(t)).join(', ')}`),
+          btn('Solve it', 'btn-primary', () => CW.go('#/puzzles/' + pz.id)))));
+      view.appendChild(card);
+      const c = new ChessCore.Chess(pz.fen); c.move(pz.moves[0]);
+      const b = new ChessBoard(mini, { orientation: c.turnColor(), skin: store.settings().skin, theme: store.settings().board, coords: false });
+      b.setPosition(c.fen(), { animate: false, lastMove: [pz.moves[0].slice(0, 2), pz.moves[0].slice(2, 4)] });
+    }
+    const onStats = () => CW.render();
+    document.addEventListener('cw:stats', onStats, { once: true });
+    return () => document.removeEventListener('cw:stats', onStats);
+  });
+
+  // ------------------------------------------------------------ PLAY HUB
+  CW.route('play', (view, parts, q) => {
+    view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Play'), h('p', { class: 'muted' }, 'Online against people, offline on one device, or against the computer.'))));
+    const grid = h('div', { class: 'grid grid-2' });
+    view.appendChild(grid);
+
+    // ONLINE card
+    let tc = q.seek || CW.LS.get('cw_tc') || '5+0';
+    let rated = q.rated != null ? q.rated === '1' : !store.isGuest();
+    const onlineCard = h('div', { class: 'card' });
+    grid.appendChild(onlineCard);
+    let searching = false;
+    function renderOnline() {
+      onlineCard.innerHTML = '';
+      onlineCard.appendChild(h('h2', null, '🌐 Online'));
+      if (CW.api.online === false) {
+        onlineCard.appendChild(h('div', { class: 'banner gold' }, h('b', null, 'Offline mode. '), 'The Chess World server can\'t be reached, so online play is unavailable. You can still play bots, pass & play, puzzles and classes.'));
+        onlineCard.appendChild(h('div', { style: { height: '10px' } }));
+        onlineCard.appendChild(btn('Retry connection', '', async () => { await CW.api.check(); renderOnline(); }));
+        return;
+      }
+      if (searching) {
+        onlineCard.appendChild(h('div', { class: 'searching' }, h('div', { class: 'spinner' }), h('b', null, `Looking for a ${tc} ${rated ? 'rated' : 'casual'} opponent…`),
+          h('div', { class: 'muted small' }, 'Tip: send a challenge link to a friend to play right away.'),
+          btn('Cancel', '', async () => { searching = false; try { await CW.online.req('/api/seek/cancel', {}); } catch (e) { /* ignore */ } renderOnline(); })));
+        return;
+      }
+      const grid = h('div', { class: 'tc-grid' });
+      TCS.forEach(([t, kind]) => grid.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; CW.LS.set('cw_tc', t); renderOnline(); } }, t, h('small', null, kind))));
+      onlineCard.appendChild(grid);
+      const ratedSw = h('input', { type: 'checkbox' });
+      ratedSw.checked = rated && !store.isGuest();
+      ratedSw.disabled = store.isGuest();
+      ratedSw.addEventListener('change', () => { rated = ratedSw.checked; });
+      onlineCard.appendChild(h('label', { class: 'switch' }, h('span', null, 'Rated game', store.isGuest() ? h('span', { class: 'muted small' }, ' — sign in to play rated') : null), ratedSw));
+      onlineCard.appendChild(btn('Play ' + tc, 'btn-primary btn-lg btn-block', seek));
+      onlineCard.appendChild(h('div', { style: { height: '10px' } }));
+      onlineCard.appendChild(btn('🔗 Challenge a friend', 'btn-block', () => challengeModal(tc, rated && !store.isGuest())));
+      const join = h('input', { type: 'text', placeholder: 'Have a code? e.g. K7Q2XM', maxlength: 8, style: { textTransform: 'uppercase' } });
+      onlineCard.appendChild(h('div', { class: 'copy-row', style: { marginTop: '10px' } }, join, btn('Join', '', () => { const c = join.value.trim().toUpperCase(); if (c) CW.go('#/join/' + c); })));
+      if (CW.api.stats) onlineCard.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px', marginBottom: 0 } }, `● ${CW.api.stats.online} online · ${CW.api.stats.playing} playing · ${CW.api.stats.seeking} looking for a game`));
+    }
+    async function seek() {
+      try {
+        await CW.online.ensure();
+        searching = true; renderOnline();
+        const d = await CW.online.req('/api/seek', { tc, rated: rated && !store.isGuest() });
+        if (d.status === 'matched') CW.go('#/online/' + d.game.id);
+      } catch (e) {
+        searching = false; renderOnline();
+        if (e.data && e.data.gameId) CW.go('#/online/' + e.data.gameId); else CW.toast(e.message, 'bad');
+      }
+    }
+    renderOnline();
+    if (q.seek) setTimeout(seek, 100);
+
+    // OFFLINE card
+    let ltc = 'none';
+    const local = h('div', { class: 'card' });
+    function renderLocal() {
+      local.innerHTML = '';
+      local.appendChild(h('h2', null, '👥 Offline — Pass & Play'));
+      local.appendChild(h('p', { class: 'muted' }, 'Two players, one device. Works without an internet connection.'));
+      const g = h('div', { class: 'tc-grid' });
+      [['none', 'No clock'], ['3+2', 'Blitz'], ['5+0', 'Blitz'], ['10+0', 'Rapid'], ['15+10', 'Rapid'], ['30+0', 'Classical']].forEach(([t, k]) =>
+        g.appendChild(h('button', { class: 'tc-btn' + (t === ltc ? ' on' : ''), onclick: () => { ltc = t; renderLocal(); } }, t === 'none' ? '∞' : t, h('small', null, k))));
+      local.appendChild(g);
+      local.appendChild(h('div', { style: { height: '12px' } }));
+      local.appendChild(btn('Start game', 'btn-primary btn-lg btn-block', () => CW.go('#/local?tc=' + ltc + '&t=' + Date.now())));
+    }
+    renderLocal();
+    grid.appendChild(local);
+
+    // BOTS card
+    grid.appendChild(h('div', { class: 'card' }, h('h2', null, '🤖 Computer'), h('p', { class: 'muted' }, 'Eight bots from total beginner to master strength. Works offline.'),
+      h('div', { class: 'row', style: { fontSize: '1.8rem', gap: '6px', marginBottom: '12px' } }, ChessAI.BOTS.map(b => h('span', { title: b.name }, b.avatar))),
+      btn('Choose a bot', 'btn-primary btn-lg btn-block', () => CW.go('#/bots'))));
+
+    const onOnline = () => renderOnline();
+    document.addEventListener('cw:online', onOnline);
+    document.addEventListener('cw:stats', onOnline);
+    return () => {
+      document.removeEventListener('cw:online', onOnline);
+      document.removeEventListener('cw:stats', onOnline);
+      if (searching) CW.online.req('/api/seek/cancel', {}).catch(() => {});
+    };
+  });
+
+  function challengeModal(tc0, rated0) {
+    let tc = tc0, color = 'random', rated = rated0;
+    const body = h('div');
+    let m;
+    function render() {
+      body.innerHTML = '';
+      body.appendChild(h('p', { class: 'muted' }, 'Create a private game and send the link to a friend.'));
+      const g = h('div', { class: 'tc-grid' });
+      TCS.forEach(([t, k]) => g.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; render(); } }, t, h('small', null, k))));
+      body.appendChild(g);
+      body.appendChild(h('div', { style: { height: '10px' } }));
+      const cp = h('div', { class: 'color-pick' });
+      [['white', '♔', 'White'], ['random', '⚄', 'Random'], ['black', '♚', 'Black']].forEach(([c, icon, l]) => cp.appendChild(h('button', { class: c === color ? 'on' : '', onclick: () => { color = c; render(); } }, icon, h('small', null, l))));
+      body.appendChild(cp);
+      if (!store.isGuest()) {
+        const sw = h('input', { type: 'checkbox' }); sw.checked = rated; sw.addEventListener('change', () => { rated = sw.checked; });
+        body.appendChild(h('label', { class: 'switch' }, h('span', null, 'Rated (your friend must be signed in)'), sw));
+      }
+    }
+    render();
+    m = CW.modal({
+      title: 'Challenge a friend', body,
+      actions: [{ label: 'Cancel' }, {
+        label: 'Create link', cls: 'btn-primary', onClick: () => {
+          CW.online.ensure().then(() => CW.online.req('/api/challenge', { tc, color, rated })).then(d => CW.go('#/join/' + d.code)).catch(e => CW.toast(e.message, 'bad'));
+        },
+      }],
+    });
+  }
+
+  // ------------------------------------------------------------ JOIN / WAIT FOR CHALLENGE
+  CW.route('join', (view, parts) => {
+    const code = (parts[0] || '').toUpperCase();
+    const card = h('div', { class: 'card', style: { maxWidth: '520px', margin: '0 auto' } }, h('div', { class: 'searching' }, h('div', { class: 'spinner' }), 'Loading challenge…'));
+    view.appendChild(card);
+    let alive = true;
+    (async () => {
+      try {
+        await CW.online.ensure();
+        const c = await CW.online.req('/api/challenge/' + code);
+        if (!alive) return;
+        card.innerHTML = '';
+        if (c.mine) {
+          const url = location.origin + location.pathname + '#/join/' + c.code;
+          const input = h('input', { type: 'text', value: url, readonly: true, onclick: e => e.target.select() });
+          card.appendChild(h('h2', null, 'Waiting for your friend…'));
+          card.appendChild(h('p', { class: 'muted' }, `${c.tc} · ${c.rated ? 'Rated' : 'Casual'} · You play ${c.color}`));
+          card.appendChild(h('div', { class: 'copy-row' }, input, btn('Copy', '', () => CW.copy(url))));
+          card.appendChild(h('div', { style: { height: '10px' } }));
+          card.appendChild(h('div', { class: 'btn-row' }, btn('📤 Share link', 'btn-primary', () => CW.share(url, 'Play chess with me on Chess World!')), btn('Cancel', '', async () => { try { await CW.online.req('/api/challenge/' + c.code + '/cancel', {}); } catch (e) { /* ignore */ } CW.go('#/play'); })));
+          card.appendChild(h('p', { class: 'muted small', style: { marginTop: '12px' } }, 'Or tell them the code: ', h('span', { class: 'kbd', style: { fontSize: '1.2rem' } }, c.code)));
+          card.appendChild(h('div', { class: 'searching' }, h('div', { class: 'spinner' })));
+        } else {
+          card.appendChild(h('h2', null, '⚔️ You have been challenged!'));
+          card.appendChild(h('p', null, h('b', null, c.creator), ` wants to play a ${c.rated ? 'rated' : 'casual'} ${c.tc} game.`));
+          if (c.rated && store.isGuest()) card.appendChild(h('div', { class: 'banner gold' }, 'This is a rated challenge — sign in to accept it as rated, otherwise it will be played casual.'));
+          card.appendChild(h('div', { style: { height: '10px' } }));
+          card.appendChild(h('div', { class: 'btn-row' }, btn('Decline', '', () => CW.go('#/')), btn('Accept', 'btn-primary', async () => {
+            try { const d = await CW.online.req('/api/challenge/' + c.code + '/accept', {}); CW.go('#/online/' + d.game.id); } catch (e) { CW.toast(e.message, 'bad'); }
+          })));
+        }
+      } catch (e) {
+        card.innerHTML = '';
+        card.appendChild(h('h2', null, 'Challenge not found'));
+        card.appendChild(h('p', { class: 'muted' }, e.message));
+        card.appendChild(btn('Go to Play', 'btn-primary', () => CW.go('#/play')));
+      }
+    })();
+    return () => { alive = false; };
+  });
+
+  CW.route('online', (view, parts) => CW.startOnlineGame(view, parts[0]));
+  CW.route('local', (view, parts, q) => CW.startLocalGame(view, { tc: q.tc }));
+
+  // ------------------------------------------------------------ BOTS
+  CW.route('bots', view => {
+    const p = store.profile;
+    let sel = CW.LS.get('cw_lastbot') || ChessAI.BOTS[2].id;
+    let color = 'random', rated = true, tc = 'none';
+    view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Play vs Bots'), h('p', { class: 'muted' }, `Your bot rating: `, h('b', { class: 'gold' }, String(p.ratings.bots)), ' · Beat bots to raise it and unlock skins.'))));
+    const layout = h('div', { class: 'game' });
+    const list = h('div', { class: 'grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } });
+    const detail = h('div', { class: 'card bot-detail' });
+    layout.appendChild(list); layout.appendChild(detail);
+    view.appendChild(layout);
+    function render() {
+      list.innerHTML = '';
+      ChessAI.BOTS.forEach(b => list.appendChild(h('div', { class: 'bot-card' + (b.id === sel ? ' sel' : ''), onclick: () => { sel = b.id; CW.LS.set('cw_lastbot', sel); render(); if (window.innerWidth < 900) detail.scrollIntoView({ behavior: 'smooth' }); } },
+        h('div', { class: 'bot-avatar' }, b.avatar),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'bn' }, b.name, p.progress.botWins[b.id] ? h('span', { title: 'Beaten!' }, ' ✅') : null), h('div', { class: 'br' }, String(b.rating))))));
+      const b = ChessAI.BOTS.find(x => x.id === sel);
+      detail.innerHTML = '';
+      detail.appendChild(h('div', { class: 'row' }, h('div', { class: 'bot-avatar', style: { width: '70px', height: '70px', fontSize: '2.6rem' } }, b.avatar), h('div', null, h('h2', { style: { margin: 0 } }, b.name), h('div', { class: 'gold' }, 'Rating ' + b.rating))));
+      detail.appendChild(h('p', { class: 'muted', style: { marginTop: '10px' } }, b.bio));
+      const exp = CW.elo.expected(p.ratings.bots, b.rating);
+      const g = p.games.bots, n = g.w + g.l + g.d;
+      const win = CW.elo.next(p.ratings.bots, b.rating, 1, n) - p.ratings.bots, loss = CW.elo.next(p.ratings.bots, b.rating, 0, n) - p.ratings.bots;
+      detail.appendChild(h('p', { class: 'small' }, 'Rated result: ', h('span', { style: { color: '#7fe0ad' } }, `win +${win}`), ' / ', h('span', { style: { color: '#ff9a9a' } }, `loss ${loss}`), h('span', { class: 'muted' }, ` · ${Math.round(exp * 100)}% expected`)));
+      detail.appendChild(h('h3', null, 'Play as'));
+      const cp = h('div', { class: 'color-pick' });
+      [['w', '♔', 'White'], ['random', '⚄', 'Random'], ['b', '♚', 'Black']].forEach(([c, icon, l]) => cp.appendChild(h('button', { class: c === color ? 'on' : '', onclick: () => { color = c; render(); } }, icon, h('small', null, l))));
+      detail.appendChild(cp);
+      detail.appendChild(h('h3', { style: { marginTop: '14px' } }, 'Clock'));
+      const seg = h('div', { class: 'seg' });
+      [['none', 'None'], ['5+0', '5 min'], ['10+0', '10 min'], ['15+10', '15|10']].forEach(([t, l]) => seg.appendChild(h('button', { class: t === tc ? 'on' : '', onclick: () => { tc = t; render(); } }, l)));
+      detail.appendChild(seg);
+      const sw = h('input', { type: 'checkbox' }); sw.checked = rated; sw.addEventListener('change', () => { rated = sw.checked; });
+      detail.appendChild(h('label', { class: 'switch', style: { marginTop: '8px' } }, h('span', null, 'Rated', h('div', { class: 'muted small' }, 'Hints & takebacks make a game casual')), sw));
+      detail.appendChild(h('div', { style: { height: '8px' } }));
+      detail.appendChild(btn('Play ' + b.name, 'btn-primary btn-lg btn-block', () => {
+        if (CW.savedBotGame()) CW.LS.del('cw_botgame:' + store.key());
+        CW.go(`#/bot/${b.id}?color=${color}&rated=${rated ? 1 : 0}&tc=${tc}&t=${Date.now()}`);
+      }));
+    }
+    render();
+  });
+  CW.route('bot', (view, parts, q) => CW.startBotGame(view, { botId: parts[0], color: q.color, rated: q.rated !== '0', tc: q.tc, resume: q.resume === '1' }));
+
+  // ------------------------------------------------------------ CLASSES
+  CW.route('learn', view => {
+    const done = store.profile.progress.lessons;
+    const total = Lessons.ALL.length, n = Lessons.ALL.filter(l => done[l.course + '/' + l.id]).length;
+    view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎓 Chess Classes'), h('p', { class: 'muted' }, 'Interactive lessons — read, then try it on the board.')),
+      h('div', { style: { minWidth: '200px' } }, h('div', { class: 'small muted' }, `${n} / ${total} lessons complete`), h('div', { class: 'progress', style: { marginTop: '6px' } }, h('i', { style: { width: (n / total * 100) + '%' } })))));
+    const grid = h('div', { class: 'grid grid-2' });
+    Lessons.COURSES.forEach(c => {
+      const cn = c.lessons.filter(l => done[c.id + '/' + l.id]).length;
+      const list = h('div', { class: 'lesson-list' });
+      c.lessons.forEach((l, i) => list.appendChild(h('a', { href: `#/lesson/${c.id}/${l.id}` }, h('span', { class: 'chk' + (done[c.id + '/' + l.id] ? ' done' : '') }, done[c.id + '/' + l.id] ? '✓' : String(i + 1)), h('span', { style: { flex: 1 } }, l.title), h('span', { class: 'muted small' }, l.steps.length + ' steps'))));
+      grid.appendChild(h('div', { class: 'course-card' },
+        h('div', { class: 'course-head' }, h('div', { class: 'course-icon', style: { background: c.color } }, c.icon),
+          h('div', { style: { flex: 1 } }, h('div', { class: 'row', style: { gap: '8px' } }, h('h3', { style: { margin: 0 } }, c.title), h('span', { class: 'badge' }, c.level)), h('div', { class: 'muted small' }, c.desc),
+            h('div', { class: 'progress', style: { marginTop: '8px' } }, h('i', { style: { width: (cn / c.lessons.length * 100) + '%' } })))),
+        list));
+    });
+    view.appendChild(grid);
+  });
+
+  CW.route('lesson', (view, parts) => CW.startLesson(view, parts[0], parts[1]));
+
+  // ------------------------------------------------------------ LEADERBOARD
+  CW.route('leaderboard', (view, parts, q) => {
+    let type = q.type || 'online';
+    view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🏆 Leaderboard'), h('p', { class: 'muted' }, 'Top Chess World players. Sign in to appear here.'))));
+    const tabs = h('div', { class: 'tabs' });
+    const body = h('div', { class: 'card' });
+    view.appendChild(tabs); view.appendChild(body);
+    function renderTabs() {
+      tabs.innerHTML = '';
+      [['online', '🌐 Online'], ['bots', '🤖 Vs Bots'], ['puzzles', '🧩 Puzzles']].forEach(([t, l]) => tabs.appendChild(h('button', { class: t === type ? 'on' : '', onclick: () => { type = t; renderTabs(); load(); } }, l)));
+    }
+    async function load() {
+      body.innerHTML = '';
+      body.appendChild(h('div', { class: 'searching' }, h('div', { class: 'spinner' })));
+      try {
+        const d = await CW.api.req('/api/leaderboard?type=' + type);
+        body.innerHTML = '';
+        if (!d.entries.length) { body.appendChild(h('div', { class: 'empty' }, 'No ranked players yet — be the first!')); return; }
+        const me = store.session ? store.session.username.toLowerCase() : null;
+        const tbl = h('table', { class: 'lb' }, h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, 'Player'), h('th', null, type === 'puzzles' ? 'Solved' : 'Games'), h('th', { style: { textAlign: 'right' } }, 'Rating'))));
+        const tb = h('tbody');
+        d.entries.forEach((e, i) => tb.appendChild(h('tr', { class: e.username.toLowerCase() === me ? 'me' : '' },
+          h('td', { class: 'rank r' + (i + 1) }, i < 3 ? ['🥇', '🥈', '🥉'][i] : String(i + 1)),
+          h('td', null, h('b', null, e.username), h('div', { class: 'muted small' }, 'Peak ' + e.peak)),
+          h('td', { class: 'muted' }, String(e.games)),
+          h('td', { class: 'rt' }, String(e.rating)))));
+        tbl.appendChild(tb);
+        body.appendChild(tbl);
+      } catch (e) {
+        body.innerHTML = '';
+        const p = store.profile;
+        body.appendChild(h('div', { class: 'banner gold' }, h('b', null, 'Offline mode. '), 'The leaderboard needs the Chess World server. Your personal bests on this device:'));
+        body.appendChild(h('div', { class: 'grid grid-4', style: { marginTop: '12px' } },
+          [['Bots', p.peaks.bots], ['Puzzles', p.peaks.puzzles], ['Puzzle Rush', p.progress.rushBest], ['Coordinates', p.progress.coordsBest]].map(([l, v]) => h('div', { class: 'rchip', style: { background: 'var(--panel-2)' } }, h('div', { class: 'rl' }, l), h('div', { class: 'rv' }, String(v || 0))))));
+      }
+    }
+    renderTabs(); load();
+  });
+
+  // ------------------------------------------------------------ SKINS
+  CW.route('skins', view => {
+    function render() {
+      view.innerHTML = '';
+      const s = store.settings();
+      const peak = CW.skins.peak();
+      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎨 Piece Skins'), h('p', { class: 'muted' }, 'Unlock new skins by reaching rating milestones (your peak rating online or vs bots).')),
+        h('div', { class: 'rchip', style: { background: 'var(--panel)' } }, h('div', { class: 'rl' }, 'Peak rating'), h('div', { class: 'rv gold' }, String(peak)))));
+      view.appendChild(nextSkinCard());
+      const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
+      Pieces.SKINS.forEach(sk => {
+        const un = CW.skins.unlocked(sk);
+        const prev = h('div', { class: 'skin-prev' });
+        const th = Pieces.BOARDS.find(b => b.id === s.board) || Pieces.BOARDS[0];
+        [['w', 'k'], ['b', 'q'], ['w', 'n'], ['b', 'n'], ['w', 'q'], ['b', 'k']].forEach(([c, t], i) => prev.appendChild(h('div', { style: { backgroundImage: `url("${Pieces.pieceUrl(sk.id, c, t)}")`, backgroundColor: ((i + Math.floor(i / 3)) % 2) ? th.dark : th.light } })));
+        grid.appendChild(h('div', { class: 'skin-card' + (s.skin === sk.id ? ' on' : '') + (un ? '' : ' locked') }, prev, un ? null : h('div', { class: 'lock' }, '🔒'),
+          h('div', { class: 'row' }, h('b', null, sk.name), h('span', { class: 'spacer' }), sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free')),
+          h('div', { class: 'muted small' }, sk.desc),
+          un ? btn(s.skin === sk.id ? 'Equipped' : 'Equip', 'btn-sm ' + (s.skin === sk.id ? '' : 'btn-primary'), () => { store.setSetting('skin', sk.id); CW.sound.play('good'); render(); })
+            : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, peak / sk.unlock * 100) + '%' } }))));
+      });
+      view.appendChild(grid);
+      view.appendChild(h('h2', { class: 'section-title' }, 'Board themes'));
+      const bg = h('div', { class: 'grid grid-4' });
+      Pieces.BOARDS.forEach(b => {
+        const sw = h('div', { class: 'board-swatch' });
+        for (let i = 0; i < 8; i++) sw.appendChild(h('div', { style: { background: (i + Math.floor(i / 4)) % 2 ? b.dark : b.light } }));
+        bg.appendChild(h('div', { class: 'skin-card' + (s.board === b.id ? ' on' : '') }, sw, h('b', null, b.name),
+          btn(s.board === b.id ? 'Selected' : 'Use', 'btn-sm ' + (s.board === b.id ? '' : 'btn-primary'), () => { store.setSetting('board', b.id); render(); })));
+      });
+      view.appendChild(bg);
+    }
+    render();
+    const re = () => render();
+    document.addEventListener('cw:profile', re);
+    return () => document.removeEventListener('cw:profile', re);
+  });
+
+  // ------------------------------------------------------------ PROFILE & SETTINGS
+  CW.route('profile', view => {
+    function render() {
+      view.innerHTML = '';
+      const p = store.profile;
+      const guest = store.isGuest();
+      view.appendChild(h('div', { class: 'page-head' }, h('div', { class: 'row' }, h('div', { class: 'bot-avatar' }, guest ? '👤' : '😎'), h('div', null, h('h1', { style: { margin: 0 } }, store.displayName()), h('div', { class: 'muted small' }, guest ? 'Playing as a guest — progress is saved on this device' : 'Signed in · progress saved to your account'))),
+        guest ? h('div', { class: 'btn-row' }, btn('Create account', 'btn-primary', () => CW.authModal('register')), btn('Sign in', '', () => CW.authModal('login')))
+          : btn('Sign out', '', async () => { await CW.auth.logout(); CW.toast('Signed out'); render(); })));
+      if (guest && CW.api.online === false) view.appendChild(h('div', { class: 'banner gold', style: { marginBottom: '14px' } }, 'Accounts need the Chess World server, which is not reachable right now (offline mode).'));
+      const stats = h('div', { class: 'grid grid-3' });
+      [['🌐 Online', 'online', p.games.online], ['🤖 Vs Bots', 'bots', p.games.bots], ['🧩 Puzzles', 'puzzles', null]].forEach(([l, k, g]) => {
+        const hist = p.history[k] && p.history[k].length ? p.history[k] : [p.ratings[k]];
+        stats.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { style: { flex: 1 } }, h('div', { class: 'muted small' }, l), h('div', { class: 'big-stat' }, String(p.ratings[k]))), h('div', { class: 'muted small', style: { textAlign: 'right' } }, 'Peak ', h('b', { class: 'gold' }, String(p.peaks[k])))),
+          sparkline(hist),
+          h('div', { class: 'muted small' }, g ? `${g.w} W · ${g.l} L · ${g.d} D` : `${p.puzzlesSolved} solved · Rush best ${p.progress.rushBest || 0}`)));
+      });
+      view.appendChild(stats);
+      const lessonsDone = Object.keys(p.progress.lessons).length;
+      const skinsUn = Pieces.SKINS.filter(s => CW.skins.unlocked(s)).length;
+      view.appendChild(h('div', { class: 'grid grid-4', style: { marginTop: '14px' } },
+        [['🎓 Lessons', `${lessonsDone}/${Lessons.ALL.length}`], ['🎨 Skins', `${skinsUn}/${Pieces.SKINS.length}`], ['🤖 Bots beaten', `${Object.keys(p.progress.botWins).length}/${ChessAI.BOTS.length}`], ['♟ Drills', `${Object.keys(p.progress.drills).length}/${CW.DRILLS.length}`]].map(([l, v]) =>
+          h('div', { class: 'card' }, h('div', { class: 'muted small' }, l), h('div', { style: { fontSize: '1.4rem', fontWeight: 800 } }, v)))));
+
+      // recent games
+      view.appendChild(h('h2', { class: 'section-title' }, 'Recent games'));
+      const rc = h('div', { class: 'card' });
+      if (!p.recent.length) rc.appendChild(h('div', { class: 'empty' }, 'No games yet. ', h('a', { href: '#/play' }, 'Play one now!')));
+      p.recent.slice(0, 15).forEach(g => rc.appendChild(h('div', { class: 'list-item' },
+        h('span', { class: 'badge ' + (g.result === 'win' ? 'green' : g.result === 'loss' ? 'red' : '') }, g.result.toUpperCase()),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', null, (g.kind === 'online' ? '🌐 ' : '🤖 ') + 'vs ', h('b', null, g.opp), g.oppRating ? h('span', { class: 'muted' }, ` (${g.oppRating})`) : null), h('div', { class: 'muted small' }, `${g.reason} · ${Math.ceil((g.moves || 0) / 2)} moves · ${g.rated ? 'rated' : 'casual'} · ${CW.timeAgo(g.at)}`)),
+        g.pgn ? btn('Review', 'btn-sm', () => {
+          const c = new ChessCore.Chess(); const ucis = [];
+          for (const san of CW.parsePgnMoves(g.pgn)) { const mv = c.move(san); if (!mv) break; ucis.push(mv.uci); }
+          CW.openAnalysis(ChessCore.START_FEN, ucis, 'w');
+        }) : null)));
+      view.appendChild(rc);
+
+      // settings
+      view.appendChild(h('h2', { class: 'section-title' }, 'Settings'));
+      const s = store.settings();
+      const set = h('div', { class: 'card' });
+      [['sound', '🔊 Sound effects'], ['showDests', '• Show legal moves'], ['coords', '🔤 Board coordinates'], ['autoQueen', '♕ Always promote to queen'], ['animation', '✨ Piece animations']].forEach(([k, l]) => {
+        const i = h('input', { type: 'checkbox' }); i.checked = !!s[k];
+        i.addEventListener('change', () => { store.setSetting(k, i.checked); if (k === 'sound' && i.checked) CW.sound.play('good'); });
+        set.appendChild(h('label', { class: 'switch' }, h('span', null, l), i));
+      });
+      const boardSel = h('select', { onchange: e => store.setSetting('board', e.target.value) }, Pieces.BOARDS.map(b => h('option', { value: b.id, selected: s.board === b.id }, b.name)));
+      set.appendChild(h('label', { class: 'switch' }, h('span', null, '🟩 Board theme'), h('div', { style: { width: '160px' } }, boardSel)));
+      view.appendChild(set);
+      view.appendChild(h('div', { class: 'card' }, h('h3', null, 'About'), h('p', { class: 'muted small' }, 'Chess World works on phones, tablets and computers. Add it to your home screen to use it like an app — it works offline for bots, pass & play, puzzles and classes.'),
+        h('div', { class: 'btn-row' }, btn('Analysis board', '', () => CW.go('#/analysis')),
+          guest ? btn('Reset guest progress', 'btn-danger', async () => { if (await CW.confirm('Reset progress?', 'This erases ratings, stats and lesson progress stored on this device.', 'Reset', 'btn-danger')) { CW.LS.del(store.key()); store.load(); render(); CW.toast('Progress reset'); } }) : null)));
+    }
+    render();
+    const re = () => render();
+    document.addEventListener('cw:auth', re);
+    return () => document.removeEventListener('cw:auth', re);
+  });
+
+  // ------------------------------------------------------------ AUTH MODAL
+  CW.authModal = function (mode) {
+    mode = mode || 'login';
+    const body = h('div');
+    let m;
+    function render() {
+      body.innerHTML = '';
+      const tabs = h('div', { class: 'tabs' }, h('button', { class: mode === 'login' ? 'on' : '', onclick: () => { mode = 'login'; render(); } }, 'Sign in'), h('button', { class: mode === 'register' ? 'on' : '', onclick: () => { mode = 'register'; render(); } }, 'Create account'));
+      body.appendChild(tabs);
+      if (CW.api.online === false) {
+        body.appendChild(h('div', { class: 'banner gold' }, 'The Chess World server is not reachable, so accounts are unavailable right now. Your progress keeps saving on this device and you can sign up later — it will be carried over.'));
+        return;
+      }
+      const user = h('input', { type: 'text', autocomplete: 'username', placeholder: 'Username', maxlength: 20, autocapitalize: 'off', spellcheck: 'false' });
+      const pass = h('input', { type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', placeholder: 'Password' });
+      const err = h('div', { class: 'small', style: { color: '#ff9a9a', minHeight: '20px' } });
+      const submit = btn(mode === 'login' ? 'Sign in' : 'Create account', 'btn-primary btn-block btn-lg', go);
+      const form = h('form', { onsubmit: e => { e.preventDefault(); go(); } },
+        h('label', { class: 'field' }, h('span', null, 'Username'), user),
+        h('label', { class: 'field' }, h('span', null, 'Password'), pass), err, submit);
+      body.appendChild(form);
+      if (mode === 'register') body.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px' } }, 'Your current guest progress (ratings, lessons, skins) will be saved to the new account. 3–20 letters/numbers, password 6+ characters.'));
+      setTimeout(() => user.focus(), 50);
+      async function go() {
+        err.textContent = '';
+        submit.disabled = true;
+        try {
+          if (mode === 'login') await CW.auth.login(user.value.trim(), pass.value);
+          else await CW.auth.register(user.value.trim(), pass.value);
+          m.close();
+          CW.toast(mode === 'login' ? `Welcome back, ${store.displayName()}!` : `Account created — welcome, ${store.displayName()}!`, 'good');
+          CW.render();
+        } catch (e) { err.textContent = e.message; submit.disabled = false; }
+      }
+    }
+    render();
+    m = CW.modal({ title: '♞ Chess World', body });
+  };
+})();

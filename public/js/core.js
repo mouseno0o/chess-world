@@ -1,0 +1,475 @@
+/* Chess World — core: helpers, sound, profile storage & sync, server API, Elo, skins, router, engine. */
+(function () {
+  'use strict';
+  const CW = window.CW = {};
+
+  // ------------------------------------------------------------ DOM helpers
+  CW.$ = (s, el) => (el || document).querySelector(s);
+  CW.$$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+  CW.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  /** h('div', {class:'x', onclick: fn}, child, 'text', [children]) */
+  CW.h = function h(tag, attrs) {
+    const el = document.createElement(tag);
+    if (attrs) for (const k in attrs) {
+      const v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'html') el.innerHTML = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'dataset') Object.assign(el.dataset, v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    const add = c => {
+      if (c == null || c === false) return;
+      if (Array.isArray(c)) c.forEach(add);
+      else el.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+    };
+    for (let i = 2; i < arguments.length; i++) add(arguments[i]);
+    return el;
+  };
+  const h = CW.h;
+
+  CW.toast = function (msg, type) {
+    const t = h('div', { class: 'toast ' + (type || '') }, msg);
+    CW.$('#toasts').appendChild(t);
+    setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .3s'; }, 2600);
+    setTimeout(() => t.remove(), 3000);
+  };
+
+  /** modal({title, body: Node|string, actions:[{label, cls, onClick}], onClose, dismissable}) */
+  CW.modal = function (o) {
+    const bg = h('div', { class: 'modal-bg' });
+    const close = () => { bg.remove(); document.removeEventListener('keydown', key); if (o.onClose) o.onClose(); };
+    const key = e => { if (e.key === 'Escape' && o.dismissable !== false) close(); };
+    const body = typeof o.body === 'string' ? h('div', { html: o.body }) : o.body;
+    const foot = h('div', { class: 'modal-foot' });
+    (o.actions || []).forEach(a => foot.appendChild(h('button', {
+      class: 'btn ' + (a.cls || ''), onclick: () => { if (a.onClick && a.onClick() === false) return; close(); },
+    }, a.label)));
+    const m = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'modal-head' }, h('h2', null, o.title || ''), o.dismissable === false ? null : h('button', { class: 'x-btn', 'aria-label': 'Close', onclick: close }, '×')),
+      h('div', { class: 'modal-body' }, body),
+      (o.actions && o.actions.length) ? foot : null);
+    bg.appendChild(m);
+    bg.addEventListener('pointerdown', e => { if (e.target === bg && o.dismissable !== false) close(); });
+    document.addEventListener('keydown', key);
+    document.body.appendChild(bg);
+    return { close, el: m };
+  };
+  CW.confirm = (title, text, okLabel, cls) => new Promise(res => {
+    let done = false;
+    CW.modal({
+      title, body: h('p', null, text),
+      actions: [{ label: 'Cancel', onClick: () => { done = true; res(false); } }, { label: okLabel || 'OK', cls: cls || 'btn-primary', onClick: () => { done = true; res(true); } }],
+      onClose: () => { if (!done) res(false); },
+    });
+  });
+
+  CW.fmtClock = ms => {
+    ms = Math.max(0, ms);
+    const s = Math.floor(ms / 1000), m = Math.floor(s / 60), sec = s % 60;
+    if (ms < 10000) return `${m}:${String(sec).padStart(2, '0')}.${Math.floor(ms % 1000 / 100)}`;
+    if (m >= 60) return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+    return `${m}:${String(sec).padStart(2, '0')}`;
+  };
+  CW.timeAgo = t => {
+    const s = (Date.now() - t) / 1000;
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+  };
+
+  // ------------------------------------------------------------ sound (synthesised, no files)
+  let actx = null;
+  function ac() {
+    if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  }
+  function tone(freq, dur, type, vol, when) {
+    const a = ac(); if (!a) return;
+    const t = a.currentTime + (when || 0);
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol || 0.2, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function knock(vol, freq, when) {
+    const a = ac(); if (!a) return;
+    const t = a.currentTime + (when || 0);
+    const len = Math.floor(a.sampleRate * 0.06);
+    const buf = a.createBuffer(1, len, a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
+    const src = a.createBufferSource(); src.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq || 1400; f.Q.value = 1.2;
+    const g = a.createGain(); g.gain.value = vol || 0.8;
+    src.connect(f); f.connect(g); g.connect(a.destination); src.start(t);
+    tone((freq || 1400) / 6, 0.07, 'sine', (vol || 0.8) * 0.25, when);
+  }
+  CW.sound = {
+    play(name) {
+      if (!CW.store || !CW.store.settings().sound) return;
+      try {
+        switch (name) {
+          case 'move': knock(0.9, 1500); break;
+          case 'capture': knock(1.2, 900); knock(0.6, 1600, 0.035); break;
+          case 'check': tone(880, 0.12, 'triangle', 0.18); tone(660, 0.16, 'triangle', 0.16, 0.1); break;
+          case 'castle': knock(0.8, 1500); knock(0.8, 1300, 0.09); break;
+          case 'start': tone(523, 0.15, 'triangle', 0.15); tone(659, 0.15, 'triangle', 0.15, 0.1); tone(784, 0.25, 'triangle', 0.15, 0.2); break;
+          case 'end': tone(784, 0.18, 'triangle', 0.15); tone(659, 0.18, 'triangle', 0.15, 0.13); tone(523, 0.35, 'triangle', 0.15, 0.26); break;
+          case 'good': tone(660, 0.12, 'sine', 0.2); tone(990, 0.22, 'sine', 0.2, 0.09); break;
+          case 'bad': tone(200, 0.25, 'sawtooth', 0.08); break;
+          case 'unlock': [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.3, 'triangle', 0.14, i * 0.08)); break;
+          case 'tick': tone(1200, 0.03, 'square', 0.03); break;
+        }
+      } catch (e) { /* audio unavailable */ }
+    },
+  };
+  CW.moveSound = mv => {
+    if (!mv) return;
+    if (mv.san.includes('+') || mv.san.includes('#')) CW.sound.play('check');
+    else if (mv.flags.includes('k') || mv.flags.includes('q')) CW.sound.play('castle');
+    else if (mv.captured) CW.sound.play('capture');
+    else CW.sound.play('move');
+  };
+
+  // ------------------------------------------------------------ Elo
+  CW.elo = {
+    expected: (a, b) => 1 / (1 + Math.pow(10, (b - a) / 400)),
+    k: (games, rating) => games < 30 ? 40 : rating < 2000 ? 20 : 10,
+    next(rating, opp, score, games) { return Math.max(100, Math.round(rating + this.k(games, rating) * (score - this.expected(rating, opp)))); },
+  };
+
+  // ------------------------------------------------------------ profile store
+  const START = 800;
+  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false };
+  function defaultProfile(username) {
+    return {
+      v: 1, username: username || null,
+      ratings: { bots: START, puzzles: START, online: START },
+      peaks: { bots: START, puzzles: START, online: START },
+      games: { bots: { w: 0, l: 0, d: 0 }, online: { w: 0, l: 0, d: 0 } },
+      history: { bots: [START], puzzles: [START], online: [] },
+      puzzlesSolved: 0, recent: [],
+      progress: { lessons: {}, solved: {}, rushBest: 0, coordsBest: 0, drills: {}, botWins: {}, settings: Object.assign({}, DEFAULT_SETTINGS) },
+      dirty: false,
+    };
+  }
+  function normalize(p) {
+    const d = defaultProfile(p && p.username);
+    p = Object.assign(d, p || {});
+    p.ratings = Object.assign({}, d.ratings, p.ratings);
+    p.peaks = Object.assign({}, d.peaks, p.peaks);
+    p.games = Object.assign({}, d.games, p.games);
+    p.history = Object.assign({}, d.history, p.history);
+    p.progress = Object.assign(defaultProfile().progress, p.progress || {});
+    p.progress.settings = Object.assign({}, DEFAULT_SETTINGS, p.progress.settings || {});
+    for (const k of ['lessons', 'solved', 'drills', 'botWins']) if (!p.progress[k] || typeof p.progress[k] !== 'object') p.progress[k] = {};
+    if (!Array.isArray(p.recent)) p.recent = [];
+    return p;
+  }
+  const LS = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+  };
+  CW.LS = LS;
+
+  const store = CW.store = {
+    session: LS.get('cw_session'), // {token, username}
+    profile: null,
+    key() { return 'cw_profile:' + (this.session ? this.session.username.toLowerCase() : 'guest'); },
+    load() { this.profile = normalize(LS.get(this.key()) || defaultProfile(this.session && this.session.username)); return this.profile; },
+    save() { LS.set(this.key(), this.profile); },
+    settings() { return this.profile ? this.profile.progress.settings : DEFAULT_SETTINGS; },
+    setSetting(k, v) { this.update(p => { p.progress.settings[k] = v; }); },
+    /** mutate the profile, persist, and sync to server if signed in */
+    update(fn) {
+      const before = CW.skins ? CW.skins.peak() : 0;
+      fn(this.profile);
+      if (this.session) this.profile.dirty = true;
+      this.save();
+      CW.sync.schedule();
+      if (CW.skins) CW.skins.checkUnlocks(before);
+      document.dispatchEvent(new CustomEvent('cw:profile'));
+    },
+    isGuest() { return !this.session; },
+    displayName() { return this.session ? this.session.username : 'Guest'; },
+    defaultProfile, normalize,
+  };
+
+  // ------------------------------------------------------------ server API
+  const cfg = window.CW_CONFIG || {};
+  CW.api = {
+    base: (cfg.apiBase || '').replace(/\/$/, ''),
+    online: null,
+    stats: null,
+    async req(path, opts) {
+      opts = opts || {};
+      const headers = { 'Content-Type': 'application/json' };
+      const tok = opts.token || (store.session && store.session.token) || (opts.guest && CW.online && CW.online.token);
+      if (tok) headers.Authorization = 'Bearer ' + tok;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), opts.timeout || 12000);
+      let res;
+      try {
+        res = await fetch(this.base + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, body: opts.body ? JSON.stringify(opts.body) : undefined, signal: ctrl.signal });
+      } catch (e) {
+        clearTimeout(timer);
+        this.setOnline(false);
+        throw new Error('Cannot reach the Chess World server');
+      }
+      clearTimeout(timer);
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* not json */ }
+      if (!res.ok || !data) {
+        const err = new Error((data && data.error) || `Server error (${res.status})`);
+        err.status = res.status; err.data = data;
+        throw err;
+      }
+      return data;
+    },
+    async check() {
+      try {
+        const d = await this.req('/api/health', { timeout: 5000 });
+        this.setOnline(!!(d && d.name === 'Chess World'));
+      } catch (e) { this.setOnline(false); }
+      if (this.online) this.req('/api/stats').then(s => { this.stats = s; document.dispatchEvent(new CustomEvent('cw:stats')); }).catch(() => {});
+      return this.online;
+    },
+    setOnline(v) {
+      if (this.online === v) return;
+      this.online = v;
+      document.dispatchEvent(new CustomEvent('cw:online', { detail: v }));
+      if (v) CW.sync.schedule(0);
+    },
+  };
+
+  // ------------------------------------------------------------ progress sync
+  function serverToProfile(u, prev) {
+    const p = normalize({
+      username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history,
+      puzzlesSolved: u.puzzlesSolved, recent: u.recent, progress: Object.assign({}, prev ? prev.progress : {}, u.progress || {}),
+    });
+    if (!p.history.bots.length) p.history.bots = [p.ratings.bots];
+    if (!p.history.puzzles.length) p.history.puzzles = [p.ratings.puzzles];
+    return p;
+  }
+  function payload(p) {
+    return {
+      ratings: { bots: p.ratings.bots, puzzles: p.ratings.puzzles }, peaks: p.peaks, games: { bots: p.games.bots },
+      history: { bots: p.history.bots, puzzles: p.history.puzzles }, puzzlesSolved: p.puzzlesSolved,
+      progress: p.progress, recentBots: p.recent.filter(r => r.kind === 'bots'),
+    };
+  }
+  CW.sync = {
+    timer: null,
+    schedule(delay) {
+      if (!store.session) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.push(), delay == null ? 1500 : delay);
+    },
+    async push() {
+      if (!store.session || !store.profile.dirty || CW.api.online === false) return;
+      try {
+        const d = await CW.api.req('/api/progress', { body: payload(store.profile) });
+        const keepSettings = store.profile.progress.settings;
+        store.profile = serverToProfile(d.user, store.profile);
+        store.profile.progress.settings = keepSettings;
+        store.profile.dirty = false;
+        store.save();
+        document.dispatchEvent(new CustomEvent('cw:profile'));
+      } catch (e) {
+        if (e.status === 401) CW.auth.expired();
+      }
+    },
+    /** called at startup when the server is reachable */
+    async pull() {
+      if (!store.session) return;
+      try {
+        if (store.profile.dirty) await this.push();
+        const d = await CW.api.req('/api/me');
+        if (d.user) {
+          const settings = store.profile.progress.settings;
+          store.profile = serverToProfile(d.user, store.profile);
+          store.profile.progress.settings = settings;
+          store.save();
+          document.dispatchEvent(new CustomEvent('cw:profile'));
+        }
+      } catch (e) { if (e.status === 401) CW.auth.expired(); }
+    },
+    payload, serverToProfile,
+  };
+
+  CW.auth = {
+    async register(username, password) {
+      const guest = store.profile;
+      const d = await CW.api.req('/api/register', { body: { username, password, progress: payload(guest) } });
+      this._start(d);
+    },
+    async login(username, password) {
+      const d = await CW.api.req('/api/login', { body: { username, password } });
+      this._start(d);
+    },
+    _start(d) {
+      store.session = { token: d.token, username: d.user.username };
+      LS.set('cw_session', store.session);
+      const local = normalize(LS.get(store.key()));
+      store.profile = serverToProfile(d.user, local);
+      store.save();
+      if (CW.online) CW.online.reset();
+      document.dispatchEvent(new CustomEvent('cw:auth'));
+      document.dispatchEvent(new CustomEvent('cw:profile'));
+    },
+    async logout() {
+      try { await CW.sync.push(); await CW.api.req('/api/logout', { method: 'POST' }); } catch (e) { /* offline is fine */ }
+      store.session = null;
+      LS.del('cw_session');
+      store.load();
+      if (CW.online) CW.online.reset();
+      document.dispatchEvent(new CustomEvent('cw:auth'));
+      document.dispatchEvent(new CustomEvent('cw:profile'));
+    },
+    expired() {
+      store.session = null; LS.del('cw_session'); store.load();
+      CW.toast('Your session expired — please sign in again', 'bad');
+      document.dispatchEvent(new CustomEvent('cw:auth'));
+      document.dispatchEvent(new CustomEvent('cw:profile'));
+    },
+  };
+
+  // ------------------------------------------------------------ skins & unlocks
+  CW.skins = {
+    peak() { const p = store.profile; return p ? Math.max(p.peaks.bots || 0, p.peaks.online || 0) : 0; },
+    unlocked(skin) { return skin.unlock <= this.peak(); },
+    next() { return Pieces.SKINS.find(s => s.unlock > this.peak()) || null; },
+    checkUnlocks(before) {
+      const now = this.peak();
+      const fresh = Pieces.SKINS.filter(s => s.unlock > before && s.unlock <= now);
+      if (!fresh.length) return;
+      setTimeout(() => {
+        CW.sound.play('unlock');
+        const s = fresh[fresh.length - 1];
+        CW.modal({
+          title: '🎉 New skin unlocked!',
+          body: h('div', null,
+            h('div', { class: 'unlock-art' }, ['k', 'q', 'n'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'w', t), alt: '' })), ['n', 'q', 'k'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'b', t), alt: '' }))),
+            h('p', { style: { textAlign: 'center' } }, 'You reached a peak rating of ', h('b', null, String(now)), ' and unlocked ', h('b', null, fresh.map(x => x.name).join(', ')), '!')),
+          actions: [{ label: 'Later' }, { label: 'Use it now', cls: 'btn-primary', onClick: () => { store.setSetting('skin', s.id); CW.toast('Skin equipped: ' + s.name, 'good'); } }],
+        });
+      }, 900);
+    },
+  };
+
+  // ------------------------------------------------------------ engine client (web worker with main-thread fallback)
+  class EngineClient {
+    constructor() { this.worker = null; this.seq = 0; this.pending = new Map(); this.fallback = null; }
+    _ensure() {
+      if (this.worker || this.fallback) return;
+      try {
+        this.worker = new Worker('js/ai-worker.js');
+        this.worker.onmessage = e => {
+          const p = this.pending.get(e.data.id);
+          if (!p) return;
+          if (e.data.info) { if (p.onInfo) p.onInfo(e.data.info); return; }
+          this.pending.delete(e.data.id);
+          if (e.data.error) p.reject(new Error(e.data.error)); else p.resolve(e.data.result);
+        };
+        this.worker.onerror = () => { this._toFallback(); };
+      } catch (e) { this._toFallback(); }
+    }
+    _toFallback() {
+      if (this.worker) { try { this.worker.terminate(); } catch (e) { /* ignore */ } }
+      this.worker = null;
+      this.fallback = new ChessAI.Engine();
+      const pend = Array.from(this.pending.values());
+      this.pending.clear();
+      pend.forEach(p => this._runFallback(p.msg).then(p.resolve, p.reject));
+    }
+    _runFallback(msg) {
+      return new Promise((resolve, reject) => setTimeout(() => {
+        try {
+          const s = ChessAI.setup(msg.startFen, msg.moves);
+          const o = Object.assign({}, msg.opts, { gameHashes: s.hashes, timeMs: Math.min(msg.opts.timeMs || 1000, 1500) });
+          resolve(this.fallback.search(s.pos, o));
+        } catch (e) { reject(e); }
+      }, 30));
+    }
+    /** search({startFen, moves, opts}, onInfo) -> Promise<result> */
+    search(msg, onInfo) {
+      this._ensure();
+      if (this.fallback) return this._runFallback(msg);
+      const id = ++this.seq;
+      return new Promise((resolve, reject) => {
+        this.pending.set(id, { resolve, reject, onInfo, msg });
+        this.worker.postMessage(Object.assign({ id }, msg));
+      });
+    }
+    stop() {
+      if (this.worker) { this.worker.terminate(); this.worker = null; }
+      for (const p of this.pending.values()) p.reject(new Error('stopped'));
+      this.pending.clear();
+    }
+  }
+  CW.engine = new EngineClient();
+
+  // ------------------------------------------------------------ router
+  CW.routes = {};
+  CW.route = (name, fn) => { CW.routes[name] = fn; };
+  let cleanup = null;
+  CW.go = hash => { if (location.hash === hash) CW.render(); else location.hash = hash; };
+  CW.render = function () {
+    const raw = location.hash.replace(/^#\/?/, '');
+    const [pathPart, queryPart] = raw.split('?');
+    const parts = pathPart.split('/').filter(Boolean).map(decodeURIComponent);
+    const name = parts[0] || 'home';
+    const query = Object.fromEntries(new URLSearchParams((queryPart || '').replace(/\+/g, '%2B')));
+    if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
+    CW.engine.stop();
+    const view = CW.$('#view');
+    view.innerHTML = '';
+    view.className = 'view-' + name;
+    const fn = CW.routes[name] || CW.routes.home;
+    const navName = { bot: 'play', bots: 'play', game: 'play', local: 'play', online: 'play', join: 'play', puzzles: 'train', rush: 'train', coords: 'train', drills: 'train', drill: 'train', analysis: 'train', lesson: 'learn', course: 'learn' }[name] || name;
+    CW.$$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
+    try { cleanup = fn(view, parts.slice(1), query) || null; }
+    catch (e) { console.error(e); view.appendChild(h('div', { class: 'card' }, 'Something went wrong: ' + e.message)); }
+    window.scrollTo(0, 0);
+  };
+
+  // ------------------------------------------------------------ misc
+  CW.material = function (fen) {
+    const counts = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
+    for (const ch of fen.split(' ')[0]) {
+      const l = ch.toLowerCase();
+      if ('pnbrq'.includes(l)) counts[ch === l ? 'b' : 'w'][l]++;
+    }
+    const start = { p: 8, n: 2, b: 2, r: 2, q: 1 }, val = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+    const out = { w: [], b: [], adv: 0 };
+    for (const t of ['q', 'r', 'b', 'n', 'p']) {
+      // pieces of black captured by white
+      for (let i = counts.b[t]; i < start[t]; i++) out.w.push(t);
+      for (let i = counts.w[t]; i < start[t]; i++) out.b.push(t);
+      out.adv += (counts.w[t] - counts.b[t]) * val[t];
+    }
+    return out;
+  };
+  CW.parsePgnMoves = function (pgn) {
+    let s = String(pgn).replace(/\[[^\]]*\]/g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/;[^\n]*/g, ' ');
+    while (/\([^()]*\)/.test(s)) s = s.replace(/\([^()]*\)/g, ' ');
+    return s.replace(/\$\d+/g, ' ').replace(/\d+\.(\.\.)?/g, ' ').split(/\s+/).filter(t => t && !/^(1-0|0-1|1\/2-1\/2|\*)$/.test(t));
+  };
+  CW.share = async (url, text) => {
+    if (navigator.share) { try { await navigator.share({ title: 'Chess World', text, url }); return; } catch (e) { /* cancelled */ } }
+    try { await navigator.clipboard.writeText(url); CW.toast('Link copied!', 'good'); } catch (e) { prompt('Copy this link:', url); }
+  };
+  CW.copy = async text => {
+    try { await navigator.clipboard.writeText(text); CW.toast('Copied to clipboard', 'good'); } catch (e) { prompt('Copy:', text); }
+  };
+})();
