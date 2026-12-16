@@ -108,6 +108,21 @@ function stream(token) {
   await api(`/api/game/${acc.game.id}/move`, { uci: 'e2e4' }, ga.token); await api(`/api/game/${acc.game.id}/move`, { uci: 'e7e5' }, gb.token);
   await api(`/api/game/${acc.game.id}/resign`, {}, ga.token);
   const rs = (await api('/api/game/' + acc.game.id, null, ga.token)).game; ok(rs.result === '0-1' && rs.reason === 'resignation', 'resignation');
+
+  // player-hosted match: the server only relays the connection offer and answer
+  const room = await api('/api/room', { tc: '5+0', color: 'black' }, ga.token); ok(!!room.code, 'hosted match room created');
+  const rv = await api('/api/room/' + room.code, null, gb.token); ok(rv.host === ga.guest.name && rv.tc === '5+0' && !rv.mine && !rv.taken, 'guest sees hosted match');
+  ok((await api(`/api/room/${room.code}/join`, { offer: 'v=0 offer' }, ga.token)).status === 400, 'host cannot join own match');
+  ok((await api(`/api/room/${room.code}/join`, { offer: 'v=0 offer' }, gb.token)).ok, 'guest joins with an offer');
+  const gc = await api('/api/guest', {});
+  ok((await api(`/api/room/${room.code}/join`, { offer: 'x' }, gc.token)).status === 409, 'second guest refused');
+  ok((await api(`/api/room/${room.code}/answer`, { answer: 'y' }, gb.token)).status === 403, 'only host may answer');
+  const hv = await api('/api/room/' + room.code, null, ga.token); ok(hv.mine && hv.offer === 'v=0 offer' && hv.guest.name === gb.guest.name, 'host receives the offer');
+  await api(`/api/room/${room.code}/answer`, { answer: 'v=0 answer' }, ga.token);
+  ok((await api('/api/room/' + room.code, null, gb.token)).answer === 'v=0 answer', 'guest receives the answer');
+  ok((await api('/api/room/' + room.code, null, gc.token)).answer == null, 'answer hidden from others');
+  await api(`/api/room/${room.code}/cancel`, {}, ga.token);
+  ok((await api('/api/room/' + room.code, null, gb.token)).status === 404, 'room closed after cancel');
   const me = await api('/api/me', null, a.token); ok(me.user.games.online.w + me.user.games.online.l + me.user.games.online.d === 2, 'stats recorded on account');
   sa.close(); sb.close();
   srv.kill('SIGTERM');

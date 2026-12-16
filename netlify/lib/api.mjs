@@ -162,10 +162,12 @@ export function createApi(store, options = {}) {
       if (!(mm < m - 3)) continue;
       for (const key of await store.list(`seen/${mm}/`)) { if (budget-- <= 0) return; await store.del(key); }
     }
-    for (const key of await store.list('challenges/')) {
-      if (budget-- <= 0) return;
-      const c = await read(key);
-      if (!c || Date.now() - c.at > 3600e3) await store.del(key);
+    for (const prefix of ['challenges/', 'rooms/']) {
+      for (const key of await store.list(prefix)) {
+        if (budget-- <= 0) return;
+        const c = await read(key);
+        if (!c || Date.now() - c.at > 3600e3) await store.del(key);
+      }
     }
   }
 
@@ -494,6 +496,67 @@ export function createApi(store, options = {}) {
       const g = await createGame(c.creator, playerInfo(sess), c.tc, c.rated && !!sess.user, c.color === 'random' ? 'random' : c.color);
       await store.del(key);
       return respond(200, { game: view(g, sess.id) });
+    }
+
+    // ---- player-hosted matches (signalling only; the game runs in the host's browser)
+    if (p === '/api/room' && m === 'POST') {
+      if (await limited(ip, 'room', 60)) throw new HttpError(429, 'Too many requests');
+      const b = await body(req);
+      const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+      const r = { host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', at: Date.now(), guest: null, offer: null, answer: null };
+      for (let i = 0; i < 20; i++) {
+        const code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+        if (code.length < 5) continue;
+        r.code = code;
+        if (await store.set('rooms/' + code, r, { onlyIfNew: true })) return respond(200, { code });
+      }
+      throw new HttpError(503, 'Could not create a match, please try again');
+    }
+    const rm = /^\/api\/room\/([A-Za-z0-9]{1,12})(\/(join|answer|reset|cancel))?$/.exec(p);
+    if (rm) {
+      const key = 'rooms/' + rm[1].toUpperCase();
+      const r = await read(key);
+      const gone = () => new HttpError(404, 'This match has ended or the link has expired');
+      if (!r || Date.now() - r.at > 3600e3) throw gone();
+      const mine = r.host.id === sess.id, action = rm[3];
+      if (!action) {
+        if (mine) return respond(200, { code: r.code, tc: r.tc, color: r.color, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
+        const me = r.guest && r.guest.id === sess.id;
+        return respond(200, { code: r.code, tc: r.tc, color: r.color, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
+      }
+      if (m !== 'POST') throw new HttpError(405, 'POST required');
+      const b = await body(req);
+      const sdp = v => typeof v === 'string' && v.length > 0 && v.length <= 20000;
+      if (action === 'join') {
+        if (mine) throw new HttpError(400, 'Send this link to a friend — you are the host');
+        if (!sdp(b.offer)) throw new HttpError(400, 'Bad connection offer');
+        let err = null;
+        await update(key, cur => {
+          if (!cur) { err = gone(); return undefined; }
+          if (cur.guest && cur.guest.id !== sess.id) { err = new HttpError(409, 'Someone else already joined this match'); return undefined; }
+          return Object.assign({}, cur, { guest: playerInfo(sess), offer: b.offer, answer: null, at: Date.now() });
+        });
+        if (err) throw err;
+        return respond(200, { ok: true });
+      }
+      if (!mine) throw new HttpError(403, 'Only the host can do that');
+      if (action === 'answer') {
+        if (!sdp(b.answer)) throw new HttpError(400, 'Bad connection answer');
+        let err = null;
+        await update(key, cur => {
+          if (!cur) { err = gone(); return undefined; }
+          if (!cur.offer) { err = new HttpError(400, 'Nobody has joined yet'); return undefined; }
+          return Object.assign({}, cur, { answer: b.answer, at: Date.now() });
+        });
+        if (err) throw err;
+        return respond(200, { ok: true });
+      }
+      if (action === 'reset') {
+        await update(key, cur => (cur ? Object.assign({}, cur, { guest: null, offer: null, answer: null, at: Date.now() }) : undefined));
+        return respond(200, { ok: true });
+      }
+      await store.del(key);
+      return respond(200, { ok: true });
     }
 
     if (p === '/api/game/current') {

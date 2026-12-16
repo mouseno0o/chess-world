@@ -3,6 +3,7 @@
 A chess website you can host yourself. It is inspired by the big chess sites and works in any browser on phones, tablets and computers.
 
 - **Play online**: quick matchmaking in 9 time controls (bullet to classical), private challenge links and codes, rated or casual games, draw offers, resign, abort, rematch, quick chat. The server checks every move and runs the clocks.
+- **Host a match yourself**: the player who starts the match hosts it. Their browser checks the moves, runs the clocks and decides the result, and the friend's browser connects straight to it. This works through the server (share one link) or with no server at all (swap two codes). See [Player-hosted matches](#player-hosted-matches).
 - **Play offline**: pass & play on one device, with optional clocks and auto-flip.
 - **Play bots**: 8 computer opponents rated from 250 to 2300, with hints, takebacks, optional clocks and saved games you can come back to.
 - **Elo ratings**: separate Online, Vs Bots and Puzzles ratings, each with peak and history.
@@ -31,12 +32,28 @@ Then open <http://localhost:3000>. Other devices on your Wi-Fi can open `http://
 
 | | Online mode (server reachable) | Offline mode (no server or no internet) |
 |---|---|---|
-| Play other people | ✅ Online matchmaking and challenge links | ✅ Pass & play on one device |
+| Play other people | ✅ Online matchmaking and challenge links<br>✅ Player-hosted matches (one link) | ✅ Pass & play on one device<br>✅ Player-hosted matches (swap two codes) |
 | Bots, puzzles, classes, drills, analysis | ✅ | ✅ |
 | Ratings and skins | ✅ Saved to your account | ✅ Saved on the device, uploaded when you sign in |
 | Accounts and leaderboard | ✅ | — (shows your personal bests) |
 
 The app checks for the server by itself and shows **Online** or **Offline mode** in the header.
+
+## Player-hosted matches
+
+On **Play → Host a match**, the player who starts the match becomes its host:
+
+- The **host's browser runs the game**. It checks every move, runs both clocks, handles draw offers, resignations and rematches, and decides the result. The game screen is the same as for server games.
+- The friend's browser **connects straight to the host** over a WebRTC data channel. Moves never go through the Chess World server.
+- The two browsers first have to swap connection details. There are two ways:
+  - **Short link** (needs the server): the host shares a link or a 6-letter code. The server passes the details along, then forgets them. The server never sees the moves.
+  - **Swap codes** (no server at all): the host sends an invite link, and the friend sends back a reply code. This works on static hosting such as GitHub Pages, and in offline mode as long as both players have internet.
+- The host must **keep the tab open** until the game ends. If either player disconnects, the other sees "Connection lost". After 60 seconds the player who left loses by abandonment, or the game is aborted if it had barely started.
+
+Limits to know about:
+- Hosted games are **casual** and do not change Elo ratings. The host's browser decides the result, so the server can't trust it for ratings. Rated games still go through the server.
+- A direct connection shares each player's **IP address** with the other player. The app says so before you connect.
+- Some strict school, office or mobile networks block direct connections. By default Chess World finds a route with free public STUN servers (Google, Cloudflare). For those networks you can add your own TURN relay in `public/config.js` (`iceServers`).
 
 ---
 
@@ -120,7 +137,7 @@ location / {
 
 ### Option 5: Static hosting only (GitHub Pages, Cloudflare Pages…)
 
-Upload the **`public/`** folder. Everything in offline mode works: bots, pass & play, puzzles, classes, drills, skins, and ratings saved on the device.
+Upload the **`public/`** folder. Everything in offline mode works: bots, pass & play, **player-hosted matches with codes**, puzzles, classes, drills, skins, and ratings saved on the device.
 
 To add online play, run `server.js` somewhere else. Then:
 - in `public/config.js`, set `apiBase: 'https://your-server.example.com'`
@@ -173,6 +190,7 @@ public/
   js/game.js           Game screen: bots, pass & play, online, drills, analysis
   js/views.js          Home, play, bots, classes, leaderboard, skins, profile
   js/train.js          Puzzles, rush, coordinates, drills, lesson player
+  js/p2p.js            Player-hosted matches: the host's game engine, WebRTC connection, invite codes
 scripts/
   test-engine.js       Move-generator correctness (perft)
   validate-lessons.js  Checks every lesson position and move

@@ -120,6 +120,9 @@ const QUICK_CHAT = ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 
 const games = new Map();
 let seeks = []; // {id, tc, rated, rating, name, at}
 const challenges = new Map();
+// Player-hosted matches: the server only passes WebRTC connection details between the two browsers.
+const rooms = new Map(); // code -> {code, host, tc, color, at, guest, offer, answer}
+const SDP_MAX = 20000;
 
 function playerInfo(sess, tcKey) {
   return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null };
@@ -264,6 +267,7 @@ setInterval(() => {
   // drop seeks from disconnected players, expired challenges
   seeks = seeks.filter(s => { const x = idents.get(s.id); return x && (x.sockets.size || now - x.disconnectedAt < 15000); });
   for (const [code, c] of challenges) if (now - c.at > 3600e3) challenges.delete(code);
+  for (const [code, r] of rooms) if (now - r.at > 3600e3) rooms.delete(code);
 }, 500).unref();
 
 // ---------------------------------------------------------------- HTTP plumbing
@@ -466,6 +470,47 @@ async function api(req, res, url) {
     const pref = c.color === 'random' ? 'random' : c.color;
     const g = createGame(c.creator, playerInfo(sess), c.tc, c.rated && !!sess.user, pref);
     return json(res, 200, { game: view(g, sess.id) });
+  }
+
+  // ---- player-hosted matches (signalling only; the game runs in the host's browser)
+  if (p === '/api/room' && m === 'POST') {
+    if (limited(req, 'room', 60, 600e3)) return json(res, 429, { error: 'Too many requests' });
+    const b = await readBody(req);
+    const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+    let code;
+    do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || rooms.has(code) || challenges.has(code));
+    rooms.set(code, { code, host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', at: Date.now(), guest: null, offer: null, answer: null });
+    return json(res, 200, { code });
+  }
+  const rm = /^\/api\/room\/([A-Za-z0-9]{1,12})(\/(join|answer|reset|cancel))?$/.exec(p);
+  if (rm) {
+    const r = rooms.get(rm[1].toUpperCase());
+    if (!r || Date.now() - r.at > 3600e3) return json(res, 404, { error: 'This match has ended or the link has expired' });
+    const mine = r.host.id === sess.id, action = rm[3];
+    if (!action) {
+      if (mine) return json(res, 200, { code: r.code, tc: r.tc, color: r.color, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
+      const me = r.guest && r.guest.id === sess.id;
+      return json(res, 200, { code: r.code, tc: r.tc, color: r.color, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
+    }
+    if (m !== 'POST') return json(res, 405, { error: 'POST required' });
+    const b = await readBody(req);
+    if (action === 'join') {
+      if (mine) return json(res, 400, { error: 'Send this link to a friend — you are the host' });
+      if (r.guest && r.guest.id !== sess.id) return json(res, 409, { error: 'Someone else already joined this match' });
+      if (typeof b.offer !== 'string' || !b.offer || b.offer.length > SDP_MAX) return json(res, 400, { error: 'Bad connection offer' });
+      r.guest = playerInfo(sess); r.offer = b.offer; r.answer = null; r.at = Date.now();
+      return json(res, 200, { ok: true });
+    }
+    if (!mine) return json(res, 403, { error: 'Only the host can do that' });
+    if (action === 'answer') {
+      if (!r.offer) return json(res, 400, { error: 'Nobody has joined yet' });
+      if (typeof b.answer !== 'string' || !b.answer || b.answer.length > SDP_MAX) return json(res, 400, { error: 'Bad connection answer' });
+      r.answer = b.answer; r.at = Date.now();
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'reset') { r.guest = null; r.offer = null; r.answer = null; r.at = Date.now(); return json(res, 200, { ok: true }); }
+    rooms.delete(r.code);
+    return json(res, 200, { ok: true });
   }
 
   if (p === '/api/game/current') {

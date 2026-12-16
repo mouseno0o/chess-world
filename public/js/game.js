@@ -635,7 +635,24 @@
     req(path, body) { return CW.api.req(path, { body: body || undefined, method: body ? 'POST' : 'GET', token: this.token }); },
   };
 
-  CW.startOnlineGame = function (container, id) {
+  /** how the game screen talks to whoever runs the game: the Chess World server (default) or a player's browser */
+  function serverTransport(id) {
+    return {
+      kind: 'server',
+      init: () => online.ensure(),
+      fetch: () => online.req('/api/game/' + id).then(d => d.game),
+      act: (a, b) => online.req(`/api/game/${id}/${a}`, b || {}),
+      subscribe(fn) {
+        const off = online.on((type, data) => { if (type === 'game') fn(data); if (type === 'hello') fn(null); });
+        online.watch = id; online.pollNow();
+        return () => { off(); if (online.watch === id) online.watch = null; };
+      },
+    };
+  }
+
+  CW.startOnlineGame = function (container, id, T) {
+    T = T || serverTransport(id);
+    const p2p = T.kind === 'p2p';
     let gv = null, st = null, recvAt = 0, shownEnd = false, destroyed = false;
     const wrap = h('div', null, h('div', { class: 'card searching' }, h('div', { class: 'spinner' }), 'Loading game…'));
     container.appendChild(wrap);
@@ -652,7 +669,7 @@
     const chatLog = h('div', { class: 'chat-log' });
     const chatCard = h('div', { class: 'card' }, h('h3', null, 'Chat'), chatLog,
       h('div', { class: 'chips' }, ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 'Thanks!', 'Good game!', 'Well played!', 'Rematch?'].map((t, i) =>
-        h('button', { class: 'chip', onclick: () => online.req(`/api/game/${id}/chat`, { i }).catch(e => CW.toast(e.message, 'bad')) }, t))));
+        h('button', { class: 'chip', onclick: () => T.act('chat', { i }).catch(e => CW.toast(e.message, 'bad')) }, t))));
 
     function players(s) {
       return {
@@ -678,7 +695,7 @@
             clock.running = st.running;
             render();
           }
-          online.req(`/api/game/${id}/move`, { uci: mv.uci }).catch(e => {
+          T.act('move', { uci: mv.uci }).catch(e => {
             CW.toast(e.message, 'bad');
             if (e.data && e.data.game) sync(e.data.game); else refetch();
           });
@@ -688,7 +705,13 @@
     }
 
     function sync(s) {
-      if (destroyed || s.id !== id) return;
+      if (destroyed || !s) return;
+      if (s.id !== id) {
+        if (!p2p) return;
+        // a hosted rematch: same connection, new game
+        id = s.id; st = null; shownEnd = false;
+        if (gv) { gv.destroy(); gv = null; }
+      }
       const prevStatus = st && st.status;
       st = s; recvAt = performance.now(); clock.running = s.running;
       if (!gv) build(s);
@@ -712,10 +735,10 @@
           showResult(rt, s.reason, rc != null && myRating ? { before: myRating, after: myRating + rc } : null, [
             { label: 'Rematch', cls: 'btn-primary', onClick: () => rematch() },
           ]);
-          if (store.session) setTimeout(() => CW.sync.pull(), 600);
+          if (store.session && !p2p) setTimeout(() => CW.sync.pull(), 600);
         }
       }
-      if (s.nextGameId && s.nextGameId !== id) CW.go('#/online/' + s.nextGameId);
+      if (!p2p && s.nextGameId && s.nextGameId !== id) CW.go('#/online/' + s.nextGameId);
     }
 
     function render() {
@@ -723,7 +746,8 @@
       const s = st;
       const myTurn = s.status === 'active' && s.you === gv.turn();
       sideCard.innerHTML = '';
-      sideCard.appendChild(h('div', { class: 'row wrap' }, h('span', { class: 'badge blue' }, '🌐 Online'), h('span', { class: 'badge' }, '⏱ ' + s.tc), h('span', { class: 'badge ' + (s.rated ? 'gold' : '') }, s.rated ? 'Rated' : 'Casual')));
+      sideCard.appendChild(h('div', { class: 'row wrap' }, p2p ? h('span', { class: 'badge blue' }, '🔗 Hosted by ' + (s.host === 'w' ? s.white.name : s.black.name)) : h('span', { class: 'badge blue' }, '🌐 Online'), h('span', { class: 'badge' }, '⏱ ' + s.tc), h('span', { class: 'badge ' + (s.rated ? 'gold' : '') }, s.rated ? 'Rated' : 'Casual')));
+      if (p2p && T.statusNode) sideCard.appendChild(T.statusNode());
       if (s.status === 'active') {
         if (!s.you) gv.setStatus('Spectating');
         else if (s.abortIn != null) gv.setStatus(myTurn ? 'Your move — make your first move!' : 'Waiting for opponent\'s first move…');
@@ -740,8 +764,8 @@
       drawBanner.innerHTML = '';
       if (s.status === 'active' && s.drawOffer === other) {
         drawBanner.appendChild(h('div', null, h('b', null, 'Your opponent offers a draw'), h('div', { class: 'btn-row', style: { marginTop: '8px' } },
-          btn('Decline', 'btn-sm', () => online.req(`/api/game/${id}/draw`, { action: 'decline' })),
-          btn('Accept', 'btn-sm btn-primary', () => online.req(`/api/game/${id}/draw`, { action: 'accept' })))));
+          btn('Decline', 'btn-sm', () => T.act('draw', { action: 'decline' })),
+          btn('Accept', 'btn-sm btn-primary', () => T.act('draw', { action: 'accept' })))));
       } else if (s.status === 'active' && s.drawOffer === s.you) {
         drawBanner.textContent = 'Draw offer sent…';
       }
@@ -753,23 +777,23 @@
       const c = gv.controls; c.innerHTML = '';
       if (!s.you) return;
       if (s.status === 'active') {
-        if (s.abortIn != null) c.appendChild(btn('✖ Abort', '', () => online.req(`/api/game/${id}/abort`, {}).catch(e => CW.toast(e.message, 'bad'))));
-        else c.appendChild(btn('½ Offer draw', '', () => online.req(`/api/game/${id}/draw`, { action: 'offer' }).then(() => CW.toast('Draw offered')).catch(e => CW.toast(e.message, 'bad'))));
-        c.appendChild(btn('🏳 Resign', 'btn-danger', async () => { if (await CW.confirm('Resign?', 'Are you sure you want to resign?', 'Resign', 'btn-danger')) online.req(`/api/game/${id}/resign`, {}).catch(e => CW.toast(e.message, 'bad')); }));
+        if (s.abortIn != null) c.appendChild(btn('✖ Abort', '', () => T.act('abort').catch(e => CW.toast(e.message, 'bad'))));
+        else c.appendChild(btn('½ Offer draw', '', () => T.act('draw', { action: 'offer' }).then(() => CW.toast('Draw offered')).catch(e => CW.toast(e.message, 'bad'))));
+        c.appendChild(btn('🏳 Resign', 'btn-danger', async () => { if (await CW.confirm('Resign?', 'Are you sure you want to resign?', 'Resign', 'btn-danger')) T.act('resign').catch(e => CW.toast(e.message, 'bad')); }));
       } else {
         const iAsked = s.rematch && s.rematch[s.you], theyAsked = s.rematch && s.rematch[other];
         c.appendChild(btn(iAsked ? 'Rematch sent…' : theyAsked ? '✔ Accept rematch' : 'Rematch', 'btn-primary', rematch));
-        c.appendChild(btn('New opponent', '', () => CW.go('#/play?seek=' + encodeURIComponent(s.tc) + '&rated=' + (s.rated ? 1 : 0))));
+        if (p2p) c.appendChild(btn('Leave match', '', () => { T.leave(); CW.go('#/play'); }));
+        else c.appendChild(btn('New opponent', '', () => CW.go('#/play?seek=' + encodeURIComponent(s.tc) + '&rated=' + (s.rated ? 1 : 0))));
         c.appendChild(btn('Analyze', '', () => CW.openAnalysis(ChessCore.START_FEN, s.moves, s.you)));
       }
     }
-    function rematch() { online.req(`/api/game/${id}/rematch`, {}).then(d => { if (d.gameId) CW.go('#/online/' + d.gameId); }).catch(e => CW.toast(e.message, 'bad')); }
-    async function refetch() { try { const d = await online.req('/api/game/' + id); sync(d.game); } catch (e) { CW.toast(e.message, 'bad'); } }
+    function rematch() { T.act('rematch').then(d => { if (d && d.gameId) CW.go('#/online/' + d.gameId); }).catch(e => CW.toast(e.message, 'bad')); }
+    async function refetch() { try { sync(await T.fetch()); } catch (e) { CW.toast(e.message, 'bad'); } }
 
-    const off = online.on((type, data) => { if (type === 'game') sync(data); if (type === 'hello') refetch(); });
-    online.watch = id; online.pollNow();
-    online.ensure().then(refetch).catch(e => { wrap.innerHTML = ''; wrap.appendChild(h('div', { class: 'card' }, h('h3', null, 'Cannot load game'), h('p', { class: 'muted' }, e.message), btn('Back to Play', 'btn-primary', () => CW.go('#/play')))); });
-    return () => { destroyed = true; off(); if (online.watch === id) online.watch = null; if (gv) gv.destroy(); };
+    const off = T.subscribe(s => { if (s) sync(s); else if (p2p) render(); else refetch(); });
+    T.init().then(refetch).catch(e => { wrap.innerHTML = ''; wrap.appendChild(h('div', { class: 'card' }, h('h3', null, 'Cannot load game'), h('p', { class: 'muted' }, e.message), btn('Back to Play', 'btn-primary', () => CW.go('#/play')))); });
+    return () => { destroyed = true; off(); if (gv) gv.destroy(); };
   };
 
   // ------------------------------------------------------------ ENDGAME DRILLS

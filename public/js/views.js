@@ -87,6 +87,11 @@
   // ------------------------------------------------------------ PLAY HUB
   CW.route('play', (view, parts, q) => {
     view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Play'), h('p', { class: 'muted' }, 'Online against people, offline on one device, or against the computer.'))));
+    if (CW.p2p && CW.p2p.active()) {
+      const S = CW.p2p.current;
+      view.appendChild(h('div', { class: 'banner', style: { marginBottom: '14px' } }, h('b', null, S.role === 'host' ? 'You are hosting a match. ' : 'You are in a direct match. '),
+        btn('Return to match', 'btn-sm btn-primary', () => CW.go('#/match'))));
+    }
     const grid = h('div', { class: 'grid grid-2' });
     view.appendChild(grid);
 
@@ -100,7 +105,9 @@
       onlineCard.innerHTML = '';
       onlineCard.appendChild(h('h2', null, '🌐 Online'));
       if (CW.api.online === false) {
-        onlineCard.appendChild(h('div', { class: 'banner gold' }, h('b', null, 'Offline mode. '), 'The Chess World server can\'t be reached, so online play is unavailable. You can still play bots, pass & play, puzzles and classes.'));
+        onlineCard.appendChild(h('div', { class: 'banner gold' }, h('b', null, 'Offline mode. '), 'The Chess World server can\'t be reached, so matchmaking and rated games are unavailable. You can still host a match for a friend yourself: you swap two codes and play directly.'));
+        onlineCard.appendChild(h('div', { style: { height: '10px' } }));
+        onlineCard.appendChild(btn('🏠 Host a match', 'btn-primary btn-lg btn-block', () => CW.go('#/host')));
         onlineCard.appendChild(h('div', { style: { height: '10px' } }));
         onlineCard.appendChild(btn('Retry connection', '', async () => { await CW.api.check(); renderOnline(); }));
         return;
@@ -122,6 +129,8 @@
       onlineCard.appendChild(btn('Play ' + tc, 'btn-primary btn-lg btn-block', seek));
       onlineCard.appendChild(h('div', { style: { height: '10px' } }));
       onlineCard.appendChild(btn('🔗 Challenge a friend', 'btn-block', () => challengeModal(tc, rated && !store.isGuest())));
+      onlineCard.appendChild(h('div', { style: { height: '10px' } }));
+      onlineCard.appendChild(btn('🏠 Host a match yourself', 'btn-block', () => CW.go('#/host?tc=' + encodeURIComponent(tc)), 'Your browser runs the game and your friend connects straight to you (casual)'));
       const join = h('input', { type: 'text', placeholder: 'Have a code? e.g. K7Q2XM', maxlength: 8, style: { textTransform: 'uppercase' } });
       onlineCard.appendChild(h('div', { class: 'copy-row', style: { marginTop: '10px' } }, join, btn('Join', '', () => { const c = join.value.trim().toUpperCase(); if (c) CW.go('#/join/' + c); })));
       if (CW.api.stats) onlineCard.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px', marginBottom: 0 } }, `● ${CW.api.stats.online} online · ${CW.api.stats.playing} playing · ${CW.api.stats.seeking} looking for a game`));
@@ -234,6 +243,11 @@
           })));
         }
       } catch (e) {
+        if (!alive) return;
+        // the code may belong to a player-hosted match instead
+        if (e.status === 404 && /^[A-Z0-9]{5,8}$/.test(code)) {
+          try { await CW.online.req('/api/room/' + code); if (alive) CW.go('#/guest/' + code); return; } catch (err) { /* not a match either */ }
+        }
         card.innerHTML = '';
         card.appendChild(h('h2', null, 'Challenge not found'));
         card.appendChild(h('p', { class: 'muted' }, e.message));
