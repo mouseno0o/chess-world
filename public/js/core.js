@@ -238,6 +238,7 @@
     async check() {
       try {
         const d = await this.req('/api/health', { timeout: 5000 });
+        this.realtime = (d && d.realtime) || 'sse'; // 'poll' on serverless hosts such as Netlify
         this.setOnline(!!(d && d.name === 'Chess World'));
       } catch (e) { this.setOnline(false); }
       if (this.online) this.req('/api/stats').then(s => { this.stats = s; document.dispatchEvent(new CustomEvent('cw:stats')); }).catch(() => {});

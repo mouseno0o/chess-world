@@ -1,0 +1,584 @@
+/*
+ * Chess World API for serverless hosting (Netlify Functions + Netlify Blobs).
+ *
+ * Same endpoints and responses as server.js, but stateless: every request
+ * reads and writes a key-value store, and live updates use short polling
+ * (GET /api/poll) instead of Server-Sent Events. Concurrent writes are made
+ * safe with compare-and-swap (ETag) retries.
+ *
+ * The store is injected so the same code runs on Netlify and in local tests:
+ *   store.get(key)                     -> { data, etag } | null
+ *   store.set(key, data, { etag?, onlyIfNew? }) -> true if written
+ *   store.del(key), store.list(prefix) -> [keys], store.dirs(prefix) -> [dirs]
+ */
+import crypto from 'node:crypto';
+import chessPkg from '../../public/js/chess.js';
+
+const { Chess } = chessPkg;
+const START_RATING = 800;
+const TIME_CONTROLS = { '1+0': [1, 0], '2+1': [2, 1], '3+0': [3, 0], '3+2': [3, 2], '5+0': [5, 0], '5+3': [5, 3], '10+0': [10, 0], '10+5': [10, 5], '15+10': [15, 10], '30+0': [30, 0] };
+const QUICK_CHAT = ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 'Thanks!', 'Good game!', 'Well played!', 'Rematch?'];
+const USERNAME_RE = /^[A-Za-z0-9_-]{3,20}$/;
+const SESSION_DAYS = 60;
+
+// ---------------------------------------------------------------- helpers
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const num = (v, lo, hi, def) => (typeof v === 'number' && isFinite(v) ? clamp(Math.round(v), lo, hi) : def);
+const randHex = n => crypto.randomBytes(n).toString('hex');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const minute = t => Math.floor(t / 60000);
+function expected(a, b) { return 1 / (1 + Math.pow(10, (b - a) / 400)); }
+function kFactor(games, rating) { return games < 30 ? 40 : rating < 2000 ? 20 : 10; }
+function totalGames(g) { return g.w + g.l + g.d; }
+class HttpError extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
+
+function hashPassword(password, salt) {
+  return new Promise((res, rej) => crypto.scrypt(password, salt, 64, (e, k) => (e ? rej(e) : res(k))));
+}
+function newUserRecord(username, salt, hash) {
+  return {
+    username, key: username.toLowerCase(), salt, hash,
+    created: Date.now(),
+    ratings: { online: START_RATING, bots: START_RATING, puzzles: START_RATING },
+    peaks: { online: START_RATING, bots: START_RATING, puzzles: START_RATING },
+    games: { online: { w: 0, l: 0, d: 0 }, bots: { w: 0, l: 0, d: 0 } },
+    puzzlesSolved: 0,
+    history: { online: [], bots: [], puzzles: [] },
+    recent: [],
+    progress: {},
+  };
+}
+function publicUser(u) {
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress };
+}
+function profileCard(u) {
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10) };
+}
+function lbEntry(u) {
+  return { username: u.username, ratings: u.ratings, peaks: u.peaks, games: { online: totalGames(u.games.online), bots: totalGames(u.games.bots) }, puzzlesSolved: u.puzzlesSolved };
+}
+
+function mergeProgress(u, body) {
+  const r = body.ratings || {}, pk = body.peaks || {}, gm = body.games || {}, h = body.history || {};
+  for (const k of ['bots', 'puzzles']) {
+    if (r[k] != null) u.ratings[k] = num(r[k], 100, 3500, u.ratings[k]);
+    u.peaks[k] = Math.max(u.peaks[k] || 0, num(pk[k], 100, 3500, 0), u.ratings[k]);
+    if (Array.isArray(h[k])) u.history[k] = h[k].slice(-100).map(x => num(x, 100, 3500, START_RATING));
+  }
+  if (gm.bots) u.games.bots = { w: num(gm.bots.w, 0, 1e6, 0), l: num(gm.bots.l, 0, 1e6, 0), d: num(gm.bots.d, 0, 1e6, 0) };
+  if (body.puzzlesSolved != null) u.puzzlesSolved = num(body.puzzlesSolved, 0, 1e7, u.puzzlesSolved);
+  if (body.progress && typeof body.progress === 'object') {
+    const s = JSON.stringify(body.progress);
+    if (s.length < 100000) u.progress = body.progress;
+  }
+  if (Array.isArray(body.recentBots)) {
+    const online = u.recent.filter(x => x.kind === 'online');
+    const bots = body.recentBots.slice(0, 25).filter(x => x && typeof x === 'object').map(x => ({
+      kind: 'bots', opp: String(x.opp || '').slice(0, 40), oppRating: num(x.oppRating, 0, 4000, 0),
+      result: ['win', 'loss', 'draw'].includes(x.result) ? x.result : 'draw', reason: String(x.reason || '').slice(0, 40),
+      rated: !!x.rated, rating: num(x.rating, 100, 3500, null), moves: num(x.moves, 0, 1000, 0), pgn: String(x.pgn || '').slice(0, 8000), at: num(x.at, 0, 1e14, Date.now()),
+    }));
+    u.recent = online.concat(bots).sort((a, b) => b.at - a.at).slice(0, 25);
+  }
+}
+
+// ---------------------------------------------------------------- Netlify Blobs adapter
+export function blobsAdapter(blobStore) {
+  return {
+    async get(key) {
+      const r = await blobStore.getWithMetadata(key, { type: 'json' });
+      return r ? { data: r.data, etag: r.etag } : null;
+    },
+    async set(key, data, opts = {}) {
+      const o = opts.etag ? { onlyIfMatch: opts.etag } : opts.onlyIfNew ? { onlyIfNew: true } : {};
+      const r = await blobStore.setJSON(key, data, o);
+      return !r || r.modified !== false;
+    },
+    async del(key) { await blobStore.delete(key); },
+    async list(prefix) { const r = await blobStore.list({ prefix }); return r.blobs.map(b => b.key); },
+    async dirs(prefix) { const r = await blobStore.list({ prefix, directories: true }); return r.directories; },
+  };
+}
+
+// ---------------------------------------------------------------- the API
+export function createApi(store, options = {}) {
+  const cors = options.corsOrigin || '';
+
+  /** Read-modify-write with optimistic locking. fn(current|null) returns the new value, or undefined to leave it. */
+  async function update(key, fn) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const cur = await store.get(key);
+      const next = await fn(cur ? cur.data : null);
+      if (next === undefined) return cur ? cur.data : null;
+      const ok = await store.set(key, next, cur ? { etag: cur.etag } : { onlyIfNew: true });
+      if (ok) return next;
+      await sleep(15 + Math.random() * 40 * (attempt + 1));
+    }
+    throw new HttpError(503, 'The server is busy, please try again');
+  }
+  const read = async key => { const r = await store.get(key); return r ? r.data : null; };
+
+  // ---- identities
+  async function sessionFrom(req, url) {
+    let t = '';
+    const auth = req.headers.get('authorization') || '';
+    if (auth.startsWith('Bearer ')) t = auth.slice(7).trim();
+    if (!t) t = url.searchParams.get('token') || '';
+    if (!/^[a-f0-9]{48}$/.test(t)) return null;
+    const s = await read('sessions/' + t);
+    if (s) {
+      if (Date.now() - s.created > SESSION_DAYS * 864e5) { await store.del('sessions/' + t); return null; }
+      const user = await read('users/' + s.user);
+      if (user) return { token: t, user, id: 'u-' + s.user, name: user.username };
+    }
+    const g = await read('guests/' + t);
+    if (g) return { token: t, guest: true, id: 'g-' + t, name: g.name };
+    return null;
+  }
+  function playerInfo(sess) {
+    return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null };
+  }
+
+  // ---- presence (one marker per player per minute; cheap to count with a list)
+  async function beat(id) {
+    try { await store.set(`seen/${minute(Date.now())}/${id}`, 1, { onlyIfNew: true }); } catch (e) { /* ignore */ }
+  }
+  async function present(id) {
+    const m = minute(Date.now());
+    for (const k of [m, m - 1]) if (await store.get(`seen/${k}/${id}`)) return true;
+    return false;
+  }
+  async function onlineCount() {
+    const m = minute(Date.now());
+    const ids = new Set();
+    for (const k of [m, m - 1]) for (const key of await store.list(`seen/${k}/`)) ids.add(key.split('/')[2]);
+    return ids.size;
+  }
+  async function cleanup() {
+    const m = minute(Date.now());
+    let budget = 300;
+    for (const d of await store.dirs('seen/')) {
+      const mm = +String(d).replace(/\/$/, '').split('/').pop();
+      if (!(mm < m - 3)) continue;
+      for (const key of await store.list(`seen/${mm}/`)) { if (budget-- <= 0) return; await store.del(key); }
+    }
+    for (const key of await store.list('challenges/')) {
+      if (budget-- <= 0) return;
+      const c = await read(key);
+      if (!c || Date.now() - c.at > 3600e3) await store.del(key);
+    }
+  }
+
+  // ---- rate limiting (per IP and 10-minute window)
+  async function limited(ip, bucket, max) {
+    if (!ip) return false;
+    const key = `rl/${bucket}/${Math.floor(Date.now() / 600e3)}/${String(ip).replace(/[^0-9a-fA-F.:]/g, '').replace(/:/g, '_')}`;
+    const n = await update(key, c => (c || 0) + 1);
+    return n > max;
+  }
+
+  // ---- games
+  function load(g) { const chess = new Chess(); for (const m of g.moves) chess.move(m); return chess; }
+  function colorOf(g, id) { return g.white.id === id ? 'w' : g.black.id === id ? 'b' : null; }
+  function view(g, forId) {
+    const chess = load(g), now = Date.now();
+    return {
+      id: g.id, v: g.v, tc: g.tc, rated: g.rated,
+      white: { name: g.white.name, rating: g.white.rating, guest: g.white.guest },
+      black: { name: g.black.name, rating: g.black.rating, guest: g.black.guest },
+      moves: g.moves, fen: chess.fen(), turn: chess.turnColor(),
+      status: g.status, result: g.result, reason: g.reason, drawOffer: g.drawOffer,
+      ratingChange: g.ratingChange, chat: g.chat.slice(-20), rematch: g.rematch,
+      clocks: g.clocks, running: g.status === 'active' && g.moves.length >= 2 ? chess.turnColor() : null,
+      elapsed: now - g.lastMoveAt, abortIn: g.status === 'active' && g.moves.length < 2 ? Math.max(0, 30000 - (now - g.lastMoveAt)) : null,
+      you: forId ? colorOf(g, forId) : null, nextGameId: g.nextGameId || null,
+    };
+  }
+  async function activeGameOf(id) {
+    const x = await read('ident/' + id);
+    if (!x || !x.gameId) return null;
+    const g = await read('games/' + x.gameId);
+    return g && g.status === 'active' ? g : null;
+  }
+
+  async function createGame(a, b, tc, rated, colorPref, presetId) {
+    let white = a, black = b;
+    if (colorPref === 'black' || (colorPref !== 'white' && Math.random() < 0.5)) { white = b; black = a; }
+    const [mins, inc] = TIME_CONTROLS[tc];
+    const g = {
+      id: presetId || randHex(6), v: 1,
+      white, black, tc, base: mins * 60000, inc: inc * 1000,
+      rated: !!(rated && white.userKey && black.userKey),
+      moves: [], clocks: { w: mins * 60000, b: mins * 60000 },
+      lastMoveAt: Date.now(), created: Date.now(), status: 'active',
+      result: null, reason: null, drawOffer: null, ratingChange: null, chat: [], rematch: { w: false, b: false },
+    };
+    await store.set('games/' + g.id, g);
+    await store.set('active/' + g.id, { at: g.created });
+    await Promise.all([white, black].map(p => store.set('ident/' + p.id, { gameId: g.id })));
+    await update('seeks', s => { const list = (s && s.list) || []; const next = list.filter(x => x.id !== white.id && x.id !== black.id); return next.length === list.length ? undefined : { list: next }; });
+    return g;
+  }
+
+  /** Marks the game ended inside a game mutation. Returns user updates to apply after the game is saved. */
+  async function endGame(g, chess, result, reason) {
+    if (g.status !== 'active') return null;
+    g.status = 'ended'; g.result = result; g.reason = reason; g.drawOffer = null;
+    if (g.moves.length >= 2) {
+      const t = chess.turnColor();
+      g.clocks[t] = Math.max(0, g.clocks[t] - (Date.now() - g.lastMoveAt));
+    }
+    g.lastMoveAt = Date.now();
+    g.pgn = chess.pgn({ Event: 'Chess World online game', Site: 'Chess World', Date: new Date().toISOString().slice(0, 10).replace(/-/g, '.'), White: g.white.name, Black: g.black.name, Result: result, TimeControl: g.tc });
+    if (reason === 'aborted') return { aborted: true };
+    const sw = result === '1-0' ? 1 : result === '0-1' ? 0 : 0.5;
+    const uw = g.white.userKey ? await read('users/' + g.white.userKey) : null;
+    const ub = g.black.userKey ? await read('users/' + g.black.userKey) : null;
+    const after = { w: null, b: null, sw };
+    if (g.rated && uw && ub) {
+      const rw = uw.ratings.online, rb = ub.ratings.online;
+      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
+      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+      g.ratingChange = { w: nw - rw, b: nb - rb };
+      after.w = { key: uw.key, opp: ub.username, oppRating: rb, score: sw, delta: nw - rw };
+      after.b = { key: ub.key, opp: uw.username, oppRating: rw, score: 1 - sw, delta: nb - rb };
+    } else {
+      if (uw) after.w = { key: uw.key, opp: g.black.name, oppRating: g.black.rating, score: sw, delta: null };
+      if (ub) after.b = { key: ub.key, opp: g.white.name, oppRating: g.white.rating, score: 1 - sw, delta: null };
+    }
+    return after;
+  }
+  async function applyEnd(g, after) {
+    await store.del('active/' + g.id).catch(() => {});
+    for (const p of [g.white, g.black]) {
+      await update('ident/' + p.id, x => (x && x.gameId === g.id ? { gameId: null } : undefined));
+    }
+    if (!after || after.aborted) return;
+    for (const r of [after.w, after.b]) {
+      if (!r) continue;
+      const u = await update('users/' + r.key, u => {
+        if (!u) return undefined;
+        const st = u.games.online;
+        if (r.score === 1) st.w++; else if (r.score === 0) st.l++; else st.d++;
+        if (r.delta != null) {
+          u.ratings.online = Math.max(100, u.ratings.online + r.delta);
+          u.peaks.online = Math.max(u.peaks.online || 0, u.ratings.online);
+          u.history.online.push(u.ratings.online);
+          if (u.history.online.length > 100) u.history.online.shift();
+        }
+        u.recent.unshift({ kind: 'online', opp: r.opp, oppRating: r.oppRating, result: r.score === 1 ? 'win' : r.score === 0 ? 'loss' : 'draw', reason: g.reason, tc: g.tc, rated: g.rated, rating: u.ratings.online, moves: g.moves.length, pgn: g.pgn, at: Date.now() });
+        u.recent = u.recent.slice(0, 25);
+        return u;
+      });
+      if (u) await updateLeaderboard(u);
+    }
+  }
+  async function updateLeaderboard(u) {
+    await update('leaderboard', lb => { lb = lb || { entries: {} }; lb.entries[u.key] = lbEntry(u); return lb; });
+  }
+
+  /** Timeouts that would have fired on a server timer: abort window, flag, abandonment. */
+  async function timeouts(g, chess) {
+    if (g.status !== 'active') return null;
+    const now = Date.now();
+    if (g.moves.length < 2) return now - g.lastMoveAt > 30000 ? ['*', 'aborted'] : null;
+    const turn = chess.turnColor();
+    if (g.clocks[turn] - (now - g.lastMoveAt) <= 0) return flagResult(g, chess, turn);
+    if (now - g.lastMoveAt > 90000) {
+      const p = turn === 'w' ? g.white : g.black;
+      if (!(await present(p.id))) return [turn === 'w' ? '0-1' : '1-0', 'abandoned'];
+    }
+    return null;
+  }
+  function flagResult(g, chess, color) {
+    const other = color === 'w' ? 'b' : 'w';
+    g.clocks[color] = 0;
+    return chess.hasMatingMaterial(other) ? [other === 'w' ? '1-0' : '0-1', 'timeout'] : ['1/2-1/2', 'timeout vs insufficient material'];
+  }
+
+  /**
+   * Safely change a game. fn(g, chess) may throw HttpError, return a [result, reason] pair to end
+   * the game, return false for "no change", or anything else for "changed".
+   */
+  async function mutateGame(id, fn) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const cur = await store.get('games/' + id);
+      if (!cur) throw new HttpError(404, 'Game not found');
+      const g = cur.data, chess = load(g);
+      let out = await fn(g, chess);
+      if (out === false) {
+        const t = await timeouts(g, chess);
+        if (!t) return g;
+        out = t;
+      }
+      let after = null;
+      if (Array.isArray(out)) after = await endGame(g, chess, out[0], out[1]);
+      g.v = (g.v || 0) + 1;
+      const spawn = g._spawn;
+      delete g._spawn;
+      if (await store.set('games/' + id, g, { etag: cur.etag })) {
+        if (after) await applyEnd(g, after);
+        if (spawn) await createGame(spawn.a, spawn.b, g.tc, g.rated, 'white', g.nextGameId);
+        return g;
+      }
+      await sleep(15 + Math.random() * 40 * (attempt + 1));
+    }
+    throw new HttpError(503, 'The server is busy, please try again');
+  }
+
+  // ---- responses
+  function respond(code, data) {
+    const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+    if (cors) Object.assign(headers, { 'Access-Control-Allow-Origin': cors, 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' });
+    return new Response(code === 204 ? null : JSON.stringify(data), { status: code, headers });
+  }
+  async function body(req) {
+    const text = await req.text();
+    if (text.length > 256 * 1024) throw new HttpError(413, 'Body too large');
+    try { return text ? JSON.parse(text) : {}; } catch (e) { throw new HttpError(400, 'Invalid JSON'); }
+  }
+
+  async function route(req, url, ctx) {
+    const p = url.pathname.replace(/\/+$/, ''), m = req.method;
+    const ip = ctx.ip || (req.headers.get('x-nf-client-connection-ip') || req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+
+    if (p === '/api/health') return respond(200, { ok: true, name: 'Chess World', version: 1, realtime: 'poll' });
+    if (p === '/api/stats') {
+      if (Math.random() < 0.1) cleanup().catch(() => {});
+      const [online, active, seeks, lb] = await Promise.all([onlineCount(), store.list('active/'), read('seeks'), read('leaderboard')]);
+      return respond(200, { online, playing: active.length * 2, players: lb ? Object.keys(lb.entries).length : 0, seeking: seeks ? seeks.list.length : 0 });
+    }
+
+    if (p === '/api/register' && m === 'POST') {
+      if (await limited(ip, 'auth', 30)) throw new HttpError(429, 'Too many attempts, try again later');
+      const b = await body(req);
+      const username = String(b.username || '').trim(), password = String(b.password || '');
+      if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Username must be 3-20 letters, numbers, _ or -');
+      if (password.length < 6 || password.length > 200) throw new HttpError(400, 'Password must be at least 6 characters');
+      const salt = randHex(16);
+      const u = newUserRecord(username, salt, (await hashPassword(password, salt)).toString('hex'));
+      if (b.progress) mergeProgress(u, b.progress);
+      if (!(await store.set('users/' + u.key, u, { onlyIfNew: true }))) throw new HttpError(409, 'That username is taken');
+      const t = randHex(24);
+      await store.set('sessions/' + t, { user: u.key, created: Date.now() });
+      await updateLeaderboard(u);
+      return respond(200, { token: t, user: publicUser(u) });
+    }
+    if (p === '/api/login' && m === 'POST') {
+      if (await limited(ip, 'auth', 30)) throw new HttpError(429, 'Too many attempts, try again later');
+      const b = await body(req);
+      const key = String(b.username || '').trim().toLowerCase();
+      const u = USERNAME_RE.test(key) ? await read('users/' + key) : null;
+      if (!u) throw new HttpError(401, 'Wrong username or password');
+      const h = await hashPassword(String(b.password || ''), u.salt);
+      if (!crypto.timingSafeEqual(h, Buffer.from(u.hash, 'hex'))) throw new HttpError(401, 'Wrong username or password');
+      const t = randHex(24);
+      await store.set('sessions/' + t, { user: u.key, created: Date.now() });
+      return respond(200, { token: t, user: publicUser(u) });
+    }
+    if (p === '/api/guest' && m === 'POST') {
+      if (await limited(ip, 'guest', 60)) throw new HttpError(429, 'Too many requests');
+      const t = randHex(24);
+      const name = 'Guest' + (1000 + Math.floor(Math.random() * 9000));
+      await store.set('guests/' + t, { name, created: Date.now() });
+      return respond(200, { token: t, guest: { name } });
+    }
+    if (p === '/api/logout' && m === 'POST') {
+      const sess = await sessionFrom(req, url);
+      if (sess && !sess.guest) await store.del('sessions/' + sess.token);
+      return respond(200, { ok: true });
+    }
+    if (p === '/api/leaderboard') {
+      const q = url.searchParams.get('type');
+      const type = ['online', 'bots', 'puzzles'].includes(q) ? q : 'online';
+      const lb = (await read('leaderboard')) || { entries: {} };
+      const entries = Object.values(lb.entries).filter(u => (type === 'puzzles' ? u.puzzlesSolved > 0 : u.games[type] > 0))
+        .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
+        .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : u.games[type] }));
+      return respond(200, { type, entries });
+    }
+    if (p.startsWith('/api/user/')) {
+      const key = decodeURIComponent(p.slice(10)).toLowerCase();
+      const u = USERNAME_RE.test(key) ? await read('users/' + key) : null;
+      return u ? respond(200, { user: profileCard(u) }) : respond(404, { error: 'No such player' });
+    }
+    if (p === '/api/stream') return respond(404, { error: 'This server uses /api/poll for live updates' });
+
+    // ---- everything below needs a session
+    const sess = await sessionFrom(req, url);
+    if (!sess) throw new HttpError(401, 'Please sign in or continue as guest');
+
+    if (p === '/api/poll') {
+      if (url.searchParams.get('beat')) await beat(sess.id);
+      const x = await read('ident/' + sess.id);
+      const ids = [...new Set([url.searchParams.get('game'), x && x.gameId].filter(v => v && /^[a-f0-9]{12}$/.test(v)))];
+      const out = {};
+      for (const gid of ids) {
+        let g;
+        try { g = await mutateGame(gid, () => false); } catch (e) { if (e.code === 404) continue; throw e; }
+        const v = view(g, sess.id);
+        if (gid === url.searchParams.get('game')) out.game = v; else out.current = v;
+      }
+      return respond(200, out);
+    }
+    if (p === '/api/me') return sess.user ? respond(200, { user: publicUser(sess.user) }) : respond(200, { guest: { name: sess.name } });
+    if (p === '/api/progress' && m === 'POST') {
+      if (!sess.user) throw new HttpError(403, 'Guests cannot save progress');
+      const b = await body(req);
+      const u = await update('users/' + sess.user.key, u => { if (!u) return undefined; mergeProgress(u, b); return u; });
+      await updateLeaderboard(u);
+      return respond(200, { user: publicUser(u) });
+    }
+
+    if (p === '/api/seek' && m === 'POST') {
+      const b = await body(req);
+      const tc = TIME_CONTROLS[b.tc] ? b.tc : '5+0';
+      const cur = await activeGameOf(sess.id);
+      if (cur) throw new HttpError(409, 'You are already in a game', { gameId: cur.id });
+      await beat(sess.id);
+      const rated = !!(b.rated && sess.user);
+      const me = playerInfo(sess);
+      const myRating = sess.user ? sess.user.ratings.online : START_RATING;
+      let match = null;
+      const presentCache = new Map();
+      const isPresent = async id => { if (!presentCache.has(id)) presentCache.set(id, await present(id)); return presentCache.get(id); };
+      await update('seeks', async s => {
+        match = null;
+        const now = Date.now();
+        const list = [];
+        for (const e of (s && s.list) || []) if (e.id !== sess.id && now - e.at < 600e3 && await isPresent(e.id)) list.push(e);
+        match = list.find(e => e.tc === tc && e.rated === rated && (!rated || Math.abs(e.rating - myRating) <= 300 + (now - e.at) / 100)) || null;
+        if (match) return { list: list.filter(e => e !== match) };
+        list.push({ id: sess.id, tc, rated, rating: myRating, at: now, player: me });
+        return { list };
+      });
+      if (match) {
+        const g = await createGame(match.player, me, tc, rated);
+        return respond(200, { status: 'matched', game: view(g, sess.id) });
+      }
+      return respond(200, { status: 'waiting', tc, rated });
+    }
+    if (p === '/api/seek/cancel' && m === 'POST') {
+      await update('seeks', s => { const list = (s && s.list) || []; const next = list.filter(e => e.id !== sess.id); return next.length === list.length ? undefined : { list: next }; });
+      return respond(200, { ok: true });
+    }
+    if (p === '/api/challenge' && m === 'POST') {
+      const b = await body(req);
+      const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+      const c = { creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() };
+      for (let i = 0; i < 20; i++) {
+        const code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+        if (code.length < 5) continue;
+        c.code = code;
+        if (await store.set('challenges/' + code, c, { onlyIfNew: true })) return respond(200, { code });
+      }
+      throw new HttpError(503, 'Could not create a challenge, please try again');
+    }
+    const cm = /^\/api\/challenge\/([A-Za-z0-9]{1,12})(\/(accept|cancel))?$/.exec(p);
+    if (cm) {
+      const key = 'challenges/' + cm[1].toUpperCase();
+      const c = await read(key);
+      const gone = () => new HttpError(404, 'This challenge has expired or was already accepted');
+      if (!c || c.taken || Date.now() - c.at > 3600e3) throw gone();
+      if (!cm[3]) return respond(200, { code: c.code, tc: c.tc, color: c.color, rated: c.rated, creator: c.creator.name, mine: c.creator.id === sess.id });
+      if (cm[3] === 'cancel') {
+        if (c.creator.id !== sess.id) throw new HttpError(403, 'Not your challenge');
+        await store.del(key);
+        return respond(200, { ok: true });
+      }
+      if (c.creator.id === sess.id) throw new HttpError(400, 'Send this link to a friend — you cannot accept your own challenge');
+      if (await activeGameOf(sess.id)) throw new HttpError(409, 'You are already in a game');
+      let won = false;
+      await update(key, cur => { if (!cur || cur.taken) { won = false; return undefined; } won = true; return Object.assign({}, cur, { taken: sess.id }); });
+      if (!won) throw gone();
+      const g = await createGame(c.creator, playerInfo(sess), c.tc, c.rated && !!sess.user, c.color === 'random' ? 'random' : c.color);
+      await store.del(key);
+      return respond(200, { game: view(g, sess.id) });
+    }
+
+    if (p === '/api/game/current') {
+      const x = await read('ident/' + sess.id);
+      let g = null;
+      if (x && x.gameId) { try { g = await mutateGame(x.gameId, () => false); } catch (e) { if (e.code !== 404) throw e; } }
+      return respond(200, { game: g ? view(g, sess.id) : null });
+    }
+    const gm = /^\/api\/game\/([a-f0-9]{12})(\/(move|resign|draw|abort|chat|rematch))?$/.exec(p);
+    if (gm) {
+      const gid = gm[1], action = gm[3];
+      if (!action) return respond(200, { game: view(await mutateGame(gid, () => false), sess.id) });
+      if (m !== 'POST') throw new HttpError(405, 'POST required');
+      const b = await body(req);
+      let spawned = null;
+      await mutateGame(gid, async (g, chess) => {
+        const color = colorOf(g, sess.id);
+        if (!color) throw new HttpError(403, 'You are not playing in this game');
+        const other = color === 'w' ? 'b' : 'w';
+        if (action === 'move') {
+          if (g.status !== 'active') throw new HttpError(400, 'Game is over', { game: view(g, sess.id) });
+          if (chess.turnColor() !== color) throw new HttpError(400, 'Not your turn', { game: view(g, sess.id) });
+          const now = Date.now();
+          if (g.moves.length >= 2) {
+            const left = g.clocks[color] - (now - g.lastMoveAt);
+            if (left <= 0) return flagResult(g, chess, color);
+            g.clocks[color] = left + g.inc;
+          }
+          const mv = chess.move(String(b.uci || ''));
+          if (!mv) throw new HttpError(400, 'Illegal move', { game: view(g, sess.id) });
+          g.moves.push(mv.uci);
+          g.lastMoveAt = now;
+          g.drawOffer = null;
+          const o = chess.outcome();
+          return o.over ? [o.result, o.reason] : true;
+        }
+        if (action === 'resign') {
+          if (g.status !== 'active') throw new HttpError(400, 'Game is over');
+          return g.moves.length < 2 ? ['*', 'aborted'] : [color === 'w' ? '0-1' : '1-0', 'resignation'];
+        }
+        if (action === 'abort') {
+          if (g.status !== 'active' || g.moves.length >= 2) throw new HttpError(400, 'Too late to abort');
+          return ['*', 'aborted'];
+        }
+        if (action === 'draw') {
+          if (g.status !== 'active') throw new HttpError(400, 'Game is over');
+          if (b.action === 'accept' && g.drawOffer === other) return ['1/2-1/2', 'agreement'];
+          if (b.action === 'decline' && g.drawOffer === other) { g.drawOffer = null; return true; }
+          if (b.action === 'offer' && !g.drawOffer && g.moves.length >= 2) { g.drawOffer = color; return true; }
+          return false;
+        }
+        if (action === 'chat') {
+          if (g.chat.length >= 200) return false;
+          g.chat.push({ from: color, text: QUICK_CHAT[num(b.i, 0, QUICK_CHAT.length - 1, 0)], at: Date.now() });
+          return true;
+        }
+        if (action === 'rematch') {
+          if (g.status !== 'ended') throw new HttpError(400, 'Game still running');
+          if (g.nextGameId) { spawned = g.nextGameId; return false; }
+          g.rematch[color] = true;
+          if (g.rematch.w && g.rematch.b) {
+            if ((await activeGameOf(g.white.id)) || (await activeGameOf(g.black.id))) throw new HttpError(409, 'Your opponent already started another game');
+            const refresh = async pl => { const u = pl.userKey ? await read('users/' + pl.userKey) : null; return Object.assign({}, pl, { rating: u ? u.ratings.online : pl.rating }); };
+            g.nextGameId = randHex(6);
+            g._spawn = { a: await refresh(g.black), b: await refresh(g.white) };
+          }
+          return true;
+        }
+        return false;
+      });
+      if (action === 'rematch' && spawned) return respond(200, { gameId: spawned });
+      return respond(200, { ok: true });
+    }
+    throw new HttpError(404, 'Unknown endpoint');
+  }
+
+  return async function handle(req, ctx = {}) {
+    const url = new URL(req.url);
+    if (req.method === 'OPTIONS') return respond(204);
+    try {
+      return await route(req, url, ctx);
+    } catch (e) {
+      if (e instanceof HttpError) return respond(e.code, Object.assign({ error: e.message }, e.extra || {}));
+      console.error(e);
+      return respond(500, { error: 'Server error' });
+    }
+  };
+}

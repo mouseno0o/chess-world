@@ -1,10 +1,12 @@
 // End-to-end server test: accounts, progress sync, leaderboard, matchmaking, moves, clocks, resign, Elo, challenges.
+// `node scripts/test-server.js` tests server.js; add --netlify to test the Netlify Functions + Blobs backend.
 const { spawn } = require('child_process');
+const NETLIFY = process.argv.includes('--netlify');
 const fs = require('fs'), os = require('os'), path = require('path');
 const PORT = 3900 + Math.floor(Math.random() * 90);
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-test-'));
 const base = `http://127.0.0.1:${PORT}`;
-const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
+const srv = spawn(process.execPath, [path.join(__dirname, '..', NETLIFY ? 'scripts/netlify-local.mjs' : 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, BLOBS_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
 let failures = 0;
 const ok = (cond, msg) => { if (cond) console.log('  ✓', msg); else { failures++; console.log('  ✗', msg); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -13,7 +15,21 @@ async function api(p, body, token) {
   const j = await r.json().catch(() => null);
   return { status: r.status, ...j };
 }
+function poller(token) {
+  // Netlify mode: live updates come from GET /api/poll
+  const events = [], seen = {};
+  let stop = false;
+  (async () => {
+    while (!stop) {
+      const d = await api('/api/poll?beat=1', null, token).catch(() => ({}));
+      for (const g of [d.game, d.current]) if (g && seen[g.id] !== g.v) { seen[g.id] = g.v; events.push({ type: 'game', data: g }); }
+      await sleep(150);
+    }
+  })();
+  return { events, close: () => { stop = true; }, last: type => events.filter(e => e.type === type).slice(-1)[0] };
+}
 function stream(token) {
+  if (NETLIFY) return poller(token);
   const events = [];
   const ctrl = new AbortController();
   fetch(base + '/api/stream?token=' + token, { signal: ctrl.signal }).then(async r => {
@@ -32,7 +48,7 @@ function stream(token) {
 }
 (async () => {
   for (let i = 0; i < 50; i++) { try { await fetch(base + '/api/health'); break; } catch (e) { await sleep(100); } }
-  console.log('Server test on', base);
+  console.log(NETLIFY ? 'Netlify backend test on' : 'Server test on', base);
   const h = await api('/api/health'); ok(h.name === 'Chess World', 'health');
   const page = await fetch(base + '/'); ok(page.status === 200 && (await page.text()).includes('Chess World'), 'serves index.html');
   const trav = await fetch(base + '/../server.js'); ok(trav.status !== 200 || !(await trav.text()).includes('createServer'), 'no path traversal');
@@ -53,8 +69,8 @@ function stream(token) {
   const s1 = await api('/api/seek', { tc: '3+2', rated: true }, a.token); ok(s1.status === 'waiting', 'seek waiting');
   const s2 = await api('/api/seek', { tc: '3+2', rated: true }, b.token); ok(s2.status === 'matched', 'seek matched');
   const g = s2.game; ok(g.rated && g.tc === '3+2', 'rated 3+2 game created');
-  await sleep(200);
-  ok(sa.last('game') && sa.last('game').data.id === g.id, 'opponent notified over SSE');
+  await sleep(NETLIFY ? 800 : 200);
+  ok(sa.last('game') && sa.last('game').data.id === g.id, NETLIFY ? 'opponent notified by polling' : 'opponent notified over SSE');
   const tokens = { w: g.white.name === 'Alice' ? a.token : b.token, b: g.white.name === 'Alice' ? b.token : a.token };
   // Scholar's mate: white wins
   const seq = ['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6'];
@@ -96,8 +112,18 @@ function stream(token) {
   sa.close(); sb.close();
   srv.kill('SIGTERM');
   await sleep(300);
-  const saved = JSON.parse(fs.readFileSync(path.join(DATA, 'db.json'), 'utf8'));
-  ok(saved.users.alice && !JSON.stringify(saved).includes('secret1'), 'database persisted, passwords hashed');
+  if (NETLIFY) {
+    const files = []; const walk = d => { for (const f of fs.readdirSync(d)) { const q = path.join(d, f); if (fs.statSync(q).isDirectory()) walk(q); else files.push(q); } };
+    walk(DATA);
+    const all = files.map(f => fs.readFileSync(f, 'utf8')).join('\n');
+    ok(files.some(f => /users[\\/]alice$/.test(f)) && !all.includes('secret1'), 'blobs persisted, passwords hashed');
+    const st = await (async () => { const s2 = spawn(process.execPath, [path.join(__dirname, 'netlify-local.mjs')], { env: Object.assign({}, process.env, { PORT: PORT + 1, BLOBS_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
+      for (let i = 0; i < 50; i++) { try { const r = await fetch(`http://127.0.0.1:${PORT + 1}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'alice', password: 'secret1' }) }); s2.kill(); return r.status; } catch (e) { await sleep(100); } } s2.kill(); return 0; })();
+    ok(st === 200, 'data survives a restart');
+  } else {
+    const saved = JSON.parse(fs.readFileSync(path.join(DATA, 'db.json'), 'utf8'));
+    ok(saved.users.alice && !JSON.stringify(saved).includes('secret1'), 'database persisted, passwords hashed');
+  }
   console.log(failures ? `${failures} FAILED` : 'All server tests passed ✓');
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.error(e); srv.kill(); process.exit(1); });

@@ -13,7 +13,7 @@ A chess website you can host yourself. It is inspired by the big chess sites and
 - **Classes**: 6 courses and 28 interactive lessons, including how the pieces move, special moves, checkmate patterns, tactics, openings and endgames.
 - **Installable app (PWA)**: add it to your home screen. After the first visit it works with no connection.
 
-There are **no dependencies**: no `npm install` and no build step. You only need Node.js 18 or newer.
+The Node server (`server.js`) has **no dependencies**: no `npm install` and no build step. You only need Node.js 18 or newer. To host on **Netlify** instead, see [Option 1](#option-1-netlify-everything-included).
 
 ---
 
@@ -42,7 +42,46 @@ The app checks for the server by itself and shows **Online** or **Offline mode**
 
 ## Hosting
 
-### Option 1: Any Node.js host (Render, Railway, Fly.io, Koyeb, a VPS…)
+### Option 1: Netlify (everything included)
+
+The whole site runs on Netlify, including accounts, online games and leaderboards. The web pages are served as static files, the API runs as a Netlify Function (`netlify/functions/api.mjs`), and data is stored in **Netlify Blobs**. Netlify sets up Blobs for you. There is no database to create and no settings to change.
+
+**From GitHub (recommended):**
+1. Push this folder to a GitHub repository.
+2. In Netlify, choose **Add new site → Import an existing project** and pick the repo.
+3. Leave the settings as they are. `netlify.toml` already says: publish `public`, functions in `netlify/functions`, no build step.
+4. Click **Deploy**. Open the site URL and play.
+
+**With the Netlify CLI:**
+
+```bash
+npm install
+```
+
+```bash
+npx netlify-cli deploy --prod
+```
+
+Drag-and-drop deploys only upload static files. Those give you offline mode without accounts or online play, so use one of the two ways above.
+
+How it differs from the Node server:
+- Netlify Functions cannot hold a connection open, so the app asks for updates about once a second during a game, a seek or a challenge, and every 12 seconds otherwise. Moves show up within about a second.
+- Each of those requests is a function call. Netlify's free plan has a monthly allowance. Plenty for friends and a small club; for a busy site, check your Netlify usage page or use the Node server (Option 2).
+- Abandoned games and the "online" count are checked when someone asks for them, rather than on a timer. A player who leaves for about 1.5 minutes on their turn still loses on time or by abandonment.
+
+To try the Netlify version on your own computer without a Netlify account:
+
+```bash
+npm install
+```
+
+```bash
+npm run start:netlify-local
+```
+
+Then open <http://localhost:8888>. Data is stored in `.netlify-local/`.
+
+### Option 2: Any Node.js host (Render, Railway, Fly.io, Koyeb, a VPS…)
 
 1. Push this folder to a GitHub repository.
 2. Create a new **Web Service** or **Node app** on the host and point it at the repo.
@@ -54,7 +93,7 @@ The app checks for the server by itself and shows **Online** or **Offline mode**
 
 A `Procfile` is included for Heroku-style hosts.
 
-### Option 2: Docker
+### Option 3: Docker
 
 ```bash
 docker build -t chess-world .
@@ -64,7 +103,7 @@ docker build -t chess-world .
 docker run -d -p 3000:3000 -v chess-world-data:/data --name chess-world chess-world
 ```
 
-### Option 3: A VPS with nginx
+### Option 4: A VPS with nginx
 
 Run `node server.js` with pm2 or systemd. Then use a reverse proxy like this one. Live updates use Server-Sent Events, so turn off buffering:
 
@@ -79,7 +118,7 @@ location / {
 }
 ```
 
-### Option 4: Static hosting only (GitHub Pages, Netlify, Cloudflare Pages…)
+### Option 5: Static hosting only (GitHub Pages, Cloudflare Pages…)
 
 Upload the **`public/`** folder. Everything in offline mode works: bots, pass & play, puzzles, classes, drills, skins, and ratings saved on the device.
 
@@ -94,7 +133,7 @@ To add online play, run `server.js` somewhere else. Then:
 | `PORT` | `3000` | HTTP port |
 | `HOST` | `0.0.0.0` | Interface to bind to |
 | `DATA_DIR` | `./data` | Where `db.json` (accounts, ratings, sessions) is stored |
-| `CORS_ORIGIN` | *(off)* | Set it when the web files are served from a different domain |
+| `CORS_ORIGIN` | *(off)* | Set it when the web files are served from a different domain (also works on Netlify) |
 
 ---
 
@@ -114,6 +153,10 @@ To add online play, run `server.js` somewhere else. Then:
 
 ```
 server.js              Zero-dependency HTTP server: static files, API, matchmaking, clocks (SSE)
+netlify.toml           Netlify settings (publish public/, functions, headers)
+netlify/
+  functions/api.mjs    Netlify Function that answers /api/*
+  lib/api.mjs          The same API for serverless hosts: Netlify Blobs storage, polling updates
 public/
   index.html           App shell
   config.js            Point the app at a server on another domain (optional)
@@ -133,15 +176,22 @@ public/
 scripts/
   test-engine.js       Move-generator correctness (perft)
   validate-lessons.js  Checks every lesson position and move
-  test-server.js       End-to-end API test (accounts, matchmaking, Elo…)
+  test-server.js       End-to-end API test (accounts, matchmaking, Elo…); --netlify tests the Netlify backend
+  netlify-local.mjs    Runs the Netlify version locally (npm run start:netlify-local)
   gen-puzzles.js       Regenerates the puzzle set from engine self-play
 ```
 
 ## Tests
 
 ```bash
+npm install
+```
+
+```bash
 npm test
 ```
+
+This runs the engine, lesson and server tests, then the same server tests against the Netlify backend.
 
 ## Make more puzzles
 

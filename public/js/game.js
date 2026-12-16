@@ -554,8 +554,9 @@
   // ------------------------------------------------------------ ONLINE
   const online = CW.online = {
     token: null, es: null, listeners: new Set(), name: null, connected: false,
-    reset() { if (this.es) this.es.close(); this.es = null; this.token = null; this.connected = false; try { sessionStorage.removeItem('cw_guest'); } catch (e) { /* ignore */ } },
+    reset() { if (this.es) this.es.close(); this.es = null; this.polling = false; clearTimeout(this.pollTimer); this.token = null; this.connected = false; try { sessionStorage.removeItem('cw_guest'); } catch (e) { /* ignore */ } },
     async ensure() {
+      if (CW.api.realtime == null) await CW.api.check();
       if (CW.api.online === false) throw new Error('The Chess World server is not reachable — online play is unavailable in offline mode.');
       if (store.session) { this.token = store.session.token; this.name = store.session.username; }
       else if (!this.token) {
@@ -572,6 +573,7 @@
       return this.token;
     },
     connect() {
+      if (CW.api.realtime === 'poll') return this.startPolling();
       if (this.es) return;
       const es = this.es = new EventSource(CW.api.base + '/api/stream?token=' + encodeURIComponent(this.token));
       es.addEventListener('hello', () => { this.connected = true; this.emit('hello', null); });
@@ -585,6 +587,49 @@
         }
       };
     },
+    // Serverless hosts (Netlify) cannot hold a live connection open, so we ask for updates on a timer:
+    // fast while a game, a seek or a challenge is on screen, slow otherwise.
+    watch: null, polling: false, pollTimer: null, lastBeat: 0, versions: {},
+    startPolling() {
+      if (this.polling) return;
+      this.polling = true; this.versions = {}; this.lastBeat = 0;
+      let first = true, busy = false;
+      const tick = this._tick = async () => {
+        clearTimeout(this.pollTimer);
+        if (busy) return;
+        if (!this.polling || !this.token) { this.polling = false; return; }
+        busy = true;
+        const beat = Date.now() - this.lastBeat > 10000;
+        const q = [];
+        if (this.watch) q.push('game=' + encodeURIComponent(this.watch));
+        if (beat) q.push('beat=1');
+        let hot = /^#\/(play|join|online)/.test(location.hash);
+        try {
+          const d = await this.req('/api/poll' + (q.length ? '?' + q.join('&') : ''));
+          if (beat) this.lastBeat = Date.now();
+          this.connected = true;
+          if (first) { first = false; this.emit('hello', null); }
+          for (const g of [d.game, d.current]) {
+            if (!g) continue;
+            if (g.status === 'active') hot = true;
+            if (this.versions[g.id] !== g.v) { this.versions[g.id] = g.v; this.emit('game', g); }
+          }
+        } catch (e) {
+          this.connected = false;
+          if (e.status === 401) {
+            this.polling = false; busy = false;
+            if (!store.session) { this.token = null; try { sessionStorage.removeItem('cw_guest'); } catch (err) { /* ignore */ } }
+            return;
+          }
+        }
+        busy = false;
+        const delay = document.visibilityState === 'hidden' ? 15000 : hot ? 1000 : 12000;
+        clearTimeout(this.pollTimer);
+        this.pollTimer = setTimeout(tick, delay);
+      };
+      tick();
+    },
+    pollNow() { if (this.polling && this._tick) this._tick(); },
     on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
     emit(type, data) { for (const fn of this.listeners) { try { fn(type, data); } catch (e) { console.error(e); } } },
     req(path, body) { return CW.api.req(path, { body: body || undefined, method: body ? 'POST' : 'GET', token: this.token }); },
@@ -722,8 +767,9 @@
     async function refetch() { try { const d = await online.req('/api/game/' + id); sync(d.game); } catch (e) { CW.toast(e.message, 'bad'); } }
 
     const off = online.on((type, data) => { if (type === 'game') sync(data); if (type === 'hello') refetch(); });
+    online.watch = id; online.pollNow();
     online.ensure().then(refetch).catch(e => { wrap.innerHTML = ''; wrap.appendChild(h('div', { class: 'card' }, h('h3', null, 'Cannot load game'), h('p', { class: 'muted' }, e.message), btn('Back to Play', 'btn-primary', () => CW.go('#/play')))); });
-    return () => { destroyed = true; off(); if (gv) gv.destroy(); };
+    return () => { destroyed = true; off(); if (online.watch === id) online.watch = null; if (gv) gv.destroy(); };
   };
 
   // ------------------------------------------------------------ ENDGAME DRILLS

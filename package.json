@@ -7,8 +7,15 @@
   "license": "MIT",
   "scripts": {
     "start": "node server.js",
-    "test": "node scripts/test-engine.js && node scripts/validate-lessons.js && node scripts/test-server.js",
-    "puzzles": "node scripts/gen-puzzles.js 420"
+    "test": "node scripts/test-engine.js && node scripts/validate-lessons.js && node scripts/test-server.js && node scripts/test-server.js --netlify",
+    "puzzles": "node scripts/gen-puzzles.js 420",
+    "start:netlify-local": "node scripts/netlify-local.mjs",
+    "test:netlify": "node scripts/test-server.js --netlify"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.13"
+  }
 }
