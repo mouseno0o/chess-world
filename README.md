@@ -2,6 +2,8 @@
 
 A chess website you can host yourself. It is inspired by the big chess sites and works in any browser on phones, tablets and computers.
 
+**Play it live:** https://chess-world-play.netlify.app (deploys automatically from `main`).
+
 - **Play online**: quick matchmaking in 9 time controls (bullet to classical), private challenge links and codes, rated or casual games, draw offers, resign, abort, rematch, quick chat. The server checks every move and runs the clocks.
 - **Host a match yourself**: the player who starts the match hosts it. Their browser checks the moves, runs the clocks and decides the result, and the friend's browser connects straight to it. Games can be casual or rated: a rated game counts once both players' browsers report the same result to the server. This works through the server (share one link) or with no server at all (swap two codes). See [Player-hosted matches](#player-hosted-matches).
 - **Play offline**: pass & play on one device, with optional clocks and auto-flip.
