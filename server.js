@@ -29,6 +29,8 @@ let db = { users: {}, sessions: {}, hosted: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh database */ }
 let saveTimer = null;
 function save(now) {
+  // A pending save is kept, not pushed back: steady traffic must not stop the file from ever being written.
+  if (saveTimer && !now) return;
   if (saveTimer) clearTimeout(saveTimer);
   const write = () => {
     saveTimer = null;
