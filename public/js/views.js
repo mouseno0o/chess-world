@@ -380,6 +380,38 @@
     renderTabs(); load();
   });
 
+  // ------------------------------------------------------------ FEEDBACK (bug reports & suggestions)
+  CW.route('feedback', view => {
+    let type = 'bug', sent = false;
+    const msg = h('textarea', { rows: 6, maxlength: 4000, placeholder: 'What happened, or what would you like to see?', style: { width: '100%', resize: 'vertical' } });
+    const contact = h('input', { type: 'text', maxlength: 200, placeholder: 'Optional: email or username so we can reply', style: { width: '100%' } });
+    function render() {
+      view.innerHTML = '';
+      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '💬 Feedback'), h('p', { class: 'muted' }, 'Found a bug or have an idea? Tell us. Every report is read.'))));
+      const card = h('div', { class: 'card', style: { maxWidth: '640px' } });
+      if (sent) {
+        card.append(h('div', { class: 'empty-state' }, h('div', { class: 'big-emoji' }, '🙏'), h('h3', null, 'Thanks! We got it.'), h('p', { class: 'muted' }, 'Your report was sent.'),
+          h('div', { class: 'btn-row', style: { justifyContent: 'center' } }, btn('Send another', '', () => { sent = false; msg.value = ''; render(); }), h('a', { class: 'btn btn-primary', href: '#/' }, 'Home'))));
+      } else {
+        const pick = h('div', { class: 'color-pick' });
+        [['bug', '🐞', 'Report a bug'], ['idea', '💡', 'Suggest a change']].forEach(([t, i, l]) => pick.appendChild(h('button', { class: t === type ? 'on' : '', onclick: () => { type = t; render(); } }, i, h('small', null, l))));
+        const send = btn('Send', 'btn-primary', async () => {
+          if (msg.value.trim().length < 5) return CW.toast('Please write a little more', 'bad');
+          send.disabled = true;
+          try {
+            await CW.api.req('/api/feedback', { body: { type, message: msg.value, contact: contact.value, page: CW.prevPage || '', device: navigator.userAgent } });
+            sent = true; CW.sound.play('good'); render();
+          } catch (e) { CW.toast(e.message, 'bad'); send.disabled = false; }
+        });
+        card.append(pick, h('div', { style: { height: '12px' } }), h('label', { class: 'field' }, h('span', null, type === 'bug' ? 'What went wrong? What were you doing?' : 'Your idea'), msg),
+          h('label', { class: 'field' }, h('span', null, 'Contact (optional)'), contact), h('div', { class: 'btn-row' }, send));
+        if (CW.api.online === false) card.appendChild(h('div', { class: 'banner gold', style: { marginTop: '10px' } }, 'You are offline; reports need a connection.'));
+      }
+      view.appendChild(card);
+    }
+    render();
+  });
+
   // ------------------------------------------------------------ FRIENDS
   CW.route('friends', view => {
     let data = null, err = null, timer = null, alive = true;

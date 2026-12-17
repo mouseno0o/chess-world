@@ -26,7 +26,7 @@
   document.addEventListener('cw:stats', updateConn);
   document.addEventListener('cw:auth', updateAuthBtn);
   // Dialogs belong to the page they were opened on; drop them when the user navigates away.
-  window.addEventListener('hashchange', () => { CW.$$('.modal-bg').forEach(m => m.remove()); CW.render(); });
+  window.addEventListener('hashchange', e => { CW.prevPage = new URL(e.oldURL).hash; CW.$$('.modal-bg').forEach(m => m.remove()); CW.render(); });
   window.addEventListener('online', () => CW.api.check());
   window.addEventListener('offline', () => CW.api.setOnline(false));
 

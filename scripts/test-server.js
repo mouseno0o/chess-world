@@ -6,7 +6,10 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const PORT = 3900 + Math.floor(Math.random() * 90);
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-test-'));
 const base = `http://127.0.0.1:${PORT}`;
-const srv = spawn(process.execPath, [path.join(__dirname, '..', NETLIFY ? 'scripts/netlify-local.mjs' : 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, BLOBS_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
+// stands in for the Google Apps Script that receives feedback
+const forwarded = [];
+require('http').createServer((req, res) => { let s = ''; req.on('data', d => s += d); req.on('end', () => { forwarded.push(JSON.parse(s)); res.end('ok'); }); }).listen(PORT + 50, '127.0.0.1').unref();
+const srv = spawn(process.execPath, [path.join(__dirname, '..', NETLIFY ? 'scripts/netlify-local.mjs' : 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, BLOBS_DIR: DATA, HOST: '127.0.0.1', FEEDBACK_WEBHOOK_URL: `http://127.0.0.1:${PORT + 50}/hook` }), stdio: 'pipe' });
 let failures = 0;
 const ok = (cond, msg) => { if (cond) console.log('  ✓', msg); else { failures++; console.log('  ✗', msg); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -114,6 +117,13 @@ function stream(token) {
   await api('/api/challenge/' + inv.code + '/cancel', {}, a.token);
   const gf = await api('/api/guest', {}); ok((await api('/api/friends', null, gf.token)).status === 403, 'guests cannot use friends');
   await api('/api/friends/remove', { username: 'Bob' }, a.token); ok(!(await api('/api/friends', null, b.token)).friends.length, 'remove friend (both sides)');
+
+  // feedback form -> stored and forwarded to the owner's Google Doc
+  ok((await api('/api/feedback', { type: 'bug', message: 'hi' })).status === 400, 'too-short feedback rejected');
+  const fbr = await api('/api/feedback', { type: 'bug', message: 'Board flips by itself', contact: 'me@example.com', page: '#/play' }, a.token);
+  ok(fbr.ok && forwarded.length === 1 && forwarded[0].user === 'Alice' && forwarded[0].type === 'bug' && forwarded[0].message === 'Board flips by itself', 'feedback forwarded with username');
+  const fbg = await api('/api/feedback', { type: 'other', message: 'Add a dark board theme please' });
+  ok(fbg.ok && forwarded[1] && forwarded[1].user === 'guest' && forwarded[1].type === 'idea', 'guest suggestion forwarded');
 
   // guests + challenge link
   const ga = await api('/api/guest', {}), gb = await api('/api/guest', {});
