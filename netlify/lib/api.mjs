@@ -162,11 +162,11 @@ export function createApi(store, options = {}) {
       if (!(mm < m - 3)) continue;
       for (const key of await store.list(`seen/${mm}/`)) { if (budget-- <= 0) return; await store.del(key); }
     }
-    for (const prefix of ['challenges/', 'rooms/']) {
+    for (const [prefix, ttl] of [['challenges/', 3600e3], ['rooms/', 3600e3], ['hosted/', 7 * 864e5]]) {
       for (const key of await store.list(prefix)) {
         if (budget-- <= 0) return;
         const c = await read(key);
-        if (!c || Date.now() - c.at > 3600e3) await store.del(key);
+        if (!c || Date.now() - c.at > ttl) await store.del(key);
       }
     }
   }
@@ -255,6 +255,10 @@ export function createApi(store, options = {}) {
     for (const p of [g.white, g.black]) {
       await update('ident/' + p.id, x => (x && x.gameId === g.id ? { gameId: null } : undefined));
     }
+    await applyResults(g, after);
+  }
+  /** Adds a finished game to both players' records (and ratings, when rated). */
+  async function applyResults(g, after) {
     if (!after || after.aborted) return;
     for (const r of [after.w, after.b]) {
       if (!r) continue;
@@ -326,6 +330,30 @@ export function createApi(store, options = {}) {
       await sleep(15 + Math.random() * 40 * (attempt + 1));
     }
     throw new HttpError(503, 'The server is busy, please try again');
+  }
+
+  // ---- rated player-hosted games: they count once BOTH players report the same game
+  const HOSTED_END_REASONS = ['resignation', 'timeout', 'timeout vs insufficient material', 'agreement', 'abandoned'];
+  async function checkHostedReport(b) {
+    if (!b || typeof b !== 'object') throw new HttpError(400, 'Bad report');
+    if (typeof b.id !== 'string' || !/^[a-f0-9]{12}$/.test(b.id)) throw new HttpError(400, 'Bad game id');
+    if (!TIME_CONTROLS[b.tc]) throw new HttpError(400, 'Unknown time control');
+    if (!['1-0', '0-1', '1/2-1/2'].includes(b.result)) throw new HttpError(400, 'Bad result');
+    const wk = String(b.white || '').toLowerCase(), bk = String(b.black || '').toLowerCase();
+    if (!USERNAME_RE.test(wk) || !USERNAME_RE.test(bk)) throw new HttpError(400, 'Both players need Chess World accounts');
+    if (wk === bk) throw new HttpError(400, 'You cannot play a rated game against yourself');
+    const [uw, ub] = await Promise.all([read('users/' + wk), read('users/' + bk)]);
+    if (!uw || !ub) throw new HttpError(400, 'Both players need Chess World accounts');
+    if (!Array.isArray(b.moves) || b.moves.length < 2 || b.moves.length > 1000) throw new HttpError(400, 'Too few moves for a rated game');
+    const chess = new Chess();
+    for (const u of b.moves) if (typeof u !== 'string' || u.length > 5 || !chess.move(u)) throw new HttpError(400, 'The game contains an illegal move');
+    const o = chess.outcome();
+    const reason = String(b.reason || '');
+    if (o.over) { if (o.result !== b.result || o.reason !== reason) throw new HttpError(400, 'The result does not match the final position'); }
+    else if (!HOSTED_END_REASONS.includes(reason)) throw new HttpError(400, 'The game was not finished');
+    const moves = b.moves.slice();
+    const pgn = chess.pgn({ Event: 'Chess World hosted game', Site: 'Chess World', Date: new Date().toISOString().slice(0, 10).replace(/-/g, '.'), White: uw.username, Black: ub.username, Result: b.result, TimeControl: b.tc });
+    return { rec: { id: b.id, white: wk, black: bk, tc: b.tc, moves, result: b.result, reason, pgn }, fp: JSON.stringify([wk, bk, b.tc, moves.join(' '), b.result, reason]) };
   }
 
   // ---- responses
@@ -503,7 +531,7 @@ export function createApi(store, options = {}) {
       if (await limited(ip, 'room', 60)) throw new HttpError(429, 'Too many requests');
       const b = await body(req);
       const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
-      const r = { host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', at: Date.now(), guest: null, offer: null, answer: null };
+      const r = { host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now(), guest: null, offer: null, answer: null };
       for (let i = 0; i < 20; i++) {
         const code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
         if (code.length < 5) continue;
@@ -520,9 +548,9 @@ export function createApi(store, options = {}) {
       if (!r || Date.now() - r.at > 3600e3) throw gone();
       const mine = r.host.id === sess.id, action = rm[3];
       if (!action) {
-        if (mine) return respond(200, { code: r.code, tc: r.tc, color: r.color, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
+        if (mine) return respond(200, { code: r.code, tc: r.tc, color: r.color, rated: !!r.rated, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
         const me = r.guest && r.guest.id === sess.id;
-        return respond(200, { code: r.code, tc: r.tc, color: r.color, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
+        return respond(200, { code: r.code, tc: r.tc, color: r.color, rated: !!r.rated, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
       }
       if (m !== 'POST') throw new HttpError(405, 'POST required');
       const b = await body(req);
@@ -557,6 +585,43 @@ export function createApi(store, options = {}) {
       }
       await store.del(key);
       return respond(200, { ok: true });
+    }
+
+    if (p === '/api/hosted/report' && m === 'POST') {
+      if (!sess.user) throw new HttpError(403, 'Sign in to play rated games');
+      if (await limited(ip, 'hosted', 200)) throw new HttpError(429, 'Too many requests');
+      const { rec, fp } = await checkHostedReport(await body(req));
+      const me = sess.user.key;
+      if (me !== rec.white && me !== rec.black) throw new HttpError(403, 'You did not play in this game');
+      const you = me === rec.white ? 'w' : 'b';
+      const key = 'hosted/' + rec.id;
+      let outcome = null;
+      const x = await update(key, cur => {
+        if (!cur) { outcome = 'pending'; return { id: rec.id, fp, white: rec.white, black: rec.black, reports: [me], status: 'pending', at: Date.now() }; }
+        if (cur.white !== rec.white || cur.black !== rec.black) { outcome = 'notyours'; return undefined; }
+        if (cur.status === 'rated' || cur.status === 'disputed' || cur.status === 'rating') { outcome = cur.status; return undefined; }
+        if (cur.fp !== fp) { outcome = 'disputed'; return Object.assign({}, cur, { status: 'disputed' }); }
+        if (cur.reports.includes(me)) { outcome = 'pending'; return undefined; }
+        outcome = 'rate';
+        return Object.assign({}, cur, { reports: cur.reports.concat(me), status: 'rating' });
+      });
+      if (outcome === 'notyours') throw new HttpError(403, 'You did not play in this game');
+      if (outcome === 'rated') return respond(200, { status: 'rated', you, ratingChange: x.ratingChange, rating: sess.user.ratings.online });
+      if (outcome !== 'rate') return respond(200, { status: outcome === 'rating' ? 'pending' : outcome, you });
+      // both players agree: rate it like a server game
+      const [uw, ub] = await Promise.all([read('users/' + rec.white), read('users/' + rec.black)]);
+      const sw = rec.result === '1-0' ? 1 : rec.result === '0-1' ? 0 : 0.5;
+      const rw = uw.ratings.online, rb = ub.ratings.online;
+      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
+      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+      const g = { reason: rec.reason, tc: rec.tc, rated: true, moves: rec.moves, pgn: rec.pgn };
+      await applyResults(g, {
+        w: { key: uw.key, opp: ub.username, oppRating: rb, score: sw, delta: nw - rw },
+        b: { key: ub.key, opp: uw.username, oppRating: rw, score: 1 - sw, delta: nb - rb },
+      });
+      const ratingChange = { w: nw - rw, b: nb - rb };
+      await update(key, cur => Object.assign({}, cur || { id: rec.id, white: rec.white, black: rec.black, at: Date.now() }, { status: 'rated', ratingChange }));
+      return respond(200, { status: 'rated', you, ratingChange, rating: you === 'w' ? nw : nb });
     }
 
     if (p === '/api/game/current') {

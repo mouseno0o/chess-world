@@ -124,6 +124,33 @@ function stream(token) {
   await api(`/api/room/${room.code}/cancel`, {}, ga.token);
   ok((await api('/api/room/' + room.code, null, gb.token)).status === 404, 'room closed after cancel');
   const me = await api('/api/me', null, a.token); ok(me.user.games.online.w + me.user.games.online.l + me.user.games.online.d === 2, 'stats recorded on account');
+
+  // rated player-hosted game: counts only once both players report the same game
+  const before = { a: (await api('/api/me', null, a.token)).user.ratings.online, b: (await api('/api/me', null, b.token)).user.ratings.online };
+  const fools = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
+  const rep = (over) => Object.assign({ id: 'abcdef012345', white: 'Bob', black: 'alice', tc: '5+0', moves: fools, result: '0-1', reason: 'checkmate' }, over || {});
+  ok((await api('/api/hosted/report', rep(), ga.token)).status === 403, 'hosted report needs an account');
+  ok((await api('/api/hosted/report', rep({ moves: ['f2f3', 'e7e5', 'g2g5'] }), a.token)).status === 400, 'hosted report with an illegal move refused');
+  ok((await api('/api/hosted/report', rep({ result: '1-0' }), a.token)).status === 400, 'hosted report must match a finished position');
+  const cr = await api('/api/register', { username: 'Carol', password: 'secret3' });
+  ok((await api('/api/hosted/report', rep(), cr.token)).status === 403, 'outsider cannot report a hosted game');
+  const r1 = await api('/api/hosted/report', rep(), a.token); ok(r1.status === 'pending' && r1.you === 'b', 'first hosted report waits for the opponent');
+  ok((await api('/api/hosted/report', rep(), a.token)).status === 'pending', 'repeat report still pending');
+  ok((await api('/api/me', null, a.token)).user.ratings.online === before.a, 'no rating change from one report');
+  const r2 = await api('/api/hosted/report', rep(), b.token);
+  ok(r2.status === 'rated' && r2.ratingChange.b > 0 && r2.ratingChange.w < 0, `both reports agree: rated (${r2.ratingChange && r2.ratingChange.w}/${r2.ratingChange && r2.ratingChange.b})`);
+  const aft = { a: (await api('/api/me', null, a.token)).user, b: (await api('/api/me', null, b.token)).user };
+  ok(aft.a.ratings.online === before.a + r2.ratingChange.b && aft.b.ratings.online === before.b + r2.ratingChange.w, 'ratings saved on both accounts');
+  ok(aft.a.recent[0].opp === 'Bob' && aft.a.recent[0].rated, 'hosted game in recent games');
+  const r3 = await api('/api/hosted/report', rep(), a.token); ok(r3.status === 'rated' && r3.ratingChange.b === r2.ratingChange.b, 'first reporter learns the rating change');
+  ok((await api('/api/hosted/report', rep(), b.token)).status === 'rated' && (await api('/api/me', null, b.token)).user.ratings.online === aft.b.ratings.online, 'a game is only rated once');
+  // disagreement: never rated
+  const res2 = { id: '0123456789ab', white: 'alice', black: 'Bob', tc: '5+0', moves: ['e2e4', 'e7e5'], reason: 'resignation' };
+  await api('/api/hosted/report', Object.assign({ result: '1-0' }, res2), a.token);
+  const d2 = await api('/api/hosted/report', Object.assign({ result: '0-1' }, res2), b.token);
+  ok(d2.status === 'disputed' && (await api('/api/me', null, a.token)).user.ratings.online === aft.a.ratings.online, 'conflicting reports are not rated');
+  const rr = await api('/api/room', { tc: '3+0', rated: true }, a.token);
+  ok((await api('/api/room/' + rr.code, null, b.token)).rated === true, 'rated hosted match visible to guest');
   sa.close(); sb.close();
   srv.kill('SIGTERM');
   await sleep(300);

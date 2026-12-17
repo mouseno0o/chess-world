@@ -3,7 +3,7 @@
 A chess website you can host yourself. It is inspired by the big chess sites and works in any browser on phones, tablets and computers.
 
 - **Play online**: quick matchmaking in 9 time controls (bullet to classical), private challenge links and codes, rated or casual games, draw offers, resign, abort, rematch, quick chat. The server checks every move and runs the clocks.
-- **Host a match yourself**: the player who starts the match hosts it. Their browser checks the moves, runs the clocks and decides the result, and the friend's browser connects straight to it. This works through the server (share one link) or with no server at all (swap two codes). See [Player-hosted matches](#player-hosted-matches).
+- **Host a match yourself**: the player who starts the match hosts it. Their browser checks the moves, runs the clocks and decides the result, and the friend's browser connects straight to it. Games can be casual or rated: a rated game counts once both players' browsers report the same result to the server. This works through the server (share one link) or with no server at all (swap two codes). See [Player-hosted matches](#player-hosted-matches).
 - **Play offline**: pass & play on one device, with optional clocks and auto-flip.
 - **Play bots**: 8 computer opponents rated from 250 to 2300, with hints, takebacks, optional clocks and saved games you can come back to.
 - **Elo ratings**: separate Online, Vs Bots and Puzzles ratings, each with peak and history.
@@ -41,7 +41,7 @@ The app checks for the server by itself and shows **Online** or **Offline mode**
 
 ## Player-hosted matches
 
-On **Play → Host a match**, the player who starts the match becomes its host:
+On **Play → Host a match**, the player who starts the match becomes its host. Hosted games can be casual or [rated](#rated-hosted-games).
 
 - The **host's browser runs the game**. It checks every move, runs both clocks, handles draw offers, resignations and rematches, and decides the result. The game screen is the same as for server games.
 - The friend's browser **connects straight to the host** over a WebRTC data channel. Moves never go through the Chess World server.
@@ -50,8 +50,19 @@ On **Play → Host a match**, the player who starts the match becomes its host:
   - **Swap codes** (no server at all): the host sends an invite link, and the friend sends back a reply code. This works on static hosting such as GitHub Pages, and in offline mode as long as both players have internet.
 - The host must **keep the tab open** until the game ends. If either player disconnects, the other sees "Connection lost". After 60 seconds the player who left loses by abandonment, or the game is aborted if it had barely started.
 
+### Rated hosted games
+
+The host can turn on **Rated game**. It counts only when **both players are signed in** with different accounts. Otherwise it is played casual, and both players are told so before and during the game.
+
+Because the host's browser decides the result, the server doesn't take one player's word for it:
+1. When the game ends, **both** browsers send it to the server (`POST /api/hosted/report`): the players, time control, every move, the result and how it ended.
+2. The server **replays the moves**. It refuses illegal moves, results that don't match the final position, and reports from anyone who wasn't one of the two players.
+3. Ratings change only once **both reports match exactly**. It uses the same Elo formula as server games. The game then appears in both players' recent games and on the leaderboard. If the reports disagree, the game is never rated.
+4. If the server can't be reached (for example, you played by swapping codes while offline), each browser **keeps its report on the device** and sends it when the server is reachable again. Unmatched reports are dropped after 7 days.
+
+What this can't prevent: a player who closes the tab mid-game, or uses a modified browser that never sends its report, leaves the game **unrated** instead of losing rating. The other player still sees the result. Rated server games (Play → Quick match or Challenge a friend) don't have this gap, because the server runs the whole game.
+
 Limits to know about:
-- Hosted games are **casual** and do not change Elo ratings. The host's browser decides the result, so the server can't trust it for ratings. Rated games still go through the server.
 - A direct connection shares each player's **IP address** with the other player. The app says so before you connect.
 - Some strict school, office or mobile networks block direct connections. By default Chess World finds a route with free public STUN servers (Google, Cloudflare). For those networks you can add your own TURN relay in `public/config.js` (`iceServers`).
 
@@ -157,7 +168,7 @@ To add online play, run `server.js` somewhere else. Then:
 ## How ratings and skins work
 
 - Everyone starts at **800**. Ratings use the standard Elo formula with K = 40 for your first 30 games, then 20 (or 10 above 2000).
-- **Online rating**: the server calculates it, and only rated games between two signed-in players count.
+- **Online rating**: the server calculates it, and only rated games between two signed-in players count. That includes rated player-hosted games, once both players' reports reach the server and match.
 - **Vs Bots rating**: each bot has a fixed rating. Using a hint or a takeback makes the game casual (unrated).
 - **Puzzle rating**: each puzzle has a rating. Solving it cleanly counts as a win. A mistake, a hint or showing the solution counts as a loss.
 - **Skins** unlock when your **peak** rating, online or vs bots, reaches a milestone: 900, 1000, 1100, 1200, 1400, 1600, 1800, 2000, 2200, 2400 and 2600.

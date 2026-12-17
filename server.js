@@ -25,7 +25,7 @@ const START_RATING = 800;
 // ---------------------------------------------------------------- storage
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {} };
+let db = { users: {}, sessions: {}, hosted: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh database */ }
 let saveTimer = null;
 function save(now) {
@@ -121,6 +121,30 @@ const games = new Map();
 let seeks = []; // {id, tc, rated, rating, name, at}
 const challenges = new Map();
 // Player-hosted matches: the server only passes WebRTC connection details between the two browsers.
+// A rated hosted game counts once BOTH players' browsers report the same game (see /api/hosted/report).
+let lastHostedSweep = 0;
+const HOSTED_END_REASONS = ['resignation', 'timeout', 'timeout vs insufficient material', 'agreement', 'abandoned'];
+/** Checks a hosted-game report by replaying its moves. Returns {error} or {rec, fp}. */
+function checkHostedReport(b) {
+  if (!b || typeof b !== 'object') return { error: 'Bad report' };
+  if (typeof b.id !== 'string' || !/^[a-f0-9]{12}$/.test(b.id)) return { error: 'Bad game id' };
+  if (!TIME_CONTROLS[b.tc]) return { error: 'Unknown time control' };
+  if (!['1-0', '0-1', '1/2-1/2'].includes(b.result)) return { error: 'Bad result' };
+  const uw = db.users[String(b.white || '').toLowerCase()], ub = db.users[String(b.black || '').toLowerCase()];
+  if (!uw || !ub) return { error: 'Both players need Chess World accounts' };
+  if (uw === ub) return { error: 'You cannot play a rated game against yourself' };
+  if (!Array.isArray(b.moves) || b.moves.length < 2 || b.moves.length > 1000) return { error: 'Too few moves for a rated game' };
+  const chess = new Chess();
+  for (const u of b.moves) if (typeof u !== 'string' || u.length > 5 || !chess.move(u)) return { error: 'The game contains an illegal move' };
+  const o = chess.outcome();
+  const reason = String(b.reason || '');
+  if (o.over) { if (o.result !== b.result || o.reason !== reason) return { error: 'The result does not match the final position' }; }
+  else if (!HOSTED_END_REASONS.includes(reason)) return { error: 'The game was not finished' };
+  const moves = b.moves.slice();
+  const rec = { id: b.id, white: uw.key, black: ub.key, tc: b.tc, moves, result: b.result, reason };
+  rec.pgn = chess.pgn({ Event: 'Chess World hosted game', Site: 'Chess World', Date: new Date().toISOString().slice(0, 10).replace(/-/g, '.'), White: uw.username, Black: ub.username, Result: b.result, TimeControl: b.tc });
+  return { rec, fp: JSON.stringify([rec.white, rec.black, rec.tc, moves.join(' '), rec.result, reason]) };
+}
 const rooms = new Map(); // code -> {code, host, tc, color, at, guest, offer, answer}
 const SDP_MAX = 20000;
 
@@ -268,6 +292,10 @@ setInterval(() => {
   seeks = seeks.filter(s => { const x = idents.get(s.id); return x && (x.sockets.size || now - x.disconnectedAt < 15000); });
   for (const [code, c] of challenges) if (now - c.at > 3600e3) challenges.delete(code);
   for (const [code, r] of rooms) if (now - r.at > 3600e3) rooms.delete(code);
+  if (now - lastHostedSweep > 600e3) {
+    lastHostedSweep = now;
+    for (const [id, x] of Object.entries(db.hosted)) if (now - x.at > 7 * 864e5) delete db.hosted[id];
+  }
 }, 500).unref();
 
 // ---------------------------------------------------------------- HTTP plumbing
@@ -479,7 +507,7 @@ async function api(req, res, url) {
     const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
     let code;
     do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || rooms.has(code) || challenges.has(code));
-    rooms.set(code, { code, host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', at: Date.now(), guest: null, offer: null, answer: null });
+    rooms.set(code, { code, host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now(), guest: null, offer: null, answer: null });
     return json(res, 200, { code });
   }
   const rm = /^\/api\/room\/([A-Za-z0-9]{1,12})(\/(join|answer|reset|cancel))?$/.exec(p);
@@ -488,9 +516,9 @@ async function api(req, res, url) {
     if (!r || Date.now() - r.at > 3600e3) return json(res, 404, { error: 'This match has ended or the link has expired' });
     const mine = r.host.id === sess.id, action = rm[3];
     if (!action) {
-      if (mine) return json(res, 200, { code: r.code, tc: r.tc, color: r.color, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
+      if (mine) return json(res, 200, { code: r.code, tc: r.tc, color: r.color, rated: r.rated, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
       const me = r.guest && r.guest.id === sess.id;
-      return json(res, 200, { code: r.code, tc: r.tc, color: r.color, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
+      return json(res, 200, { code: r.code, tc: r.tc, color: r.color, rated: r.rated, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
     }
     if (m !== 'POST') return json(res, 405, { error: 'POST required' });
     const b = await readBody(req);
@@ -511,6 +539,40 @@ async function api(req, res, url) {
     if (action === 'reset') { r.guest = null; r.offer = null; r.answer = null; r.at = Date.now(); return json(res, 200, { ok: true }); }
     rooms.delete(r.code);
     return json(res, 200, { ok: true });
+  }
+
+  if (p === '/api/hosted/report' && m === 'POST') {
+    if (!sess.user) return json(res, 403, { error: 'Sign in to play rated games' });
+    if (limited(req, 'hosted', 200, 600e3)) return json(res, 429, { error: 'Too many requests' });
+    const { error, rec, fp } = checkHostedReport(await readBody(req));
+    if (error) return json(res, 400, { error });
+    const me = sess.user.key;
+    if (me !== rec.white && me !== rec.black) return json(res, 403, { error: 'You did not play in this game' });
+    const you = me === rec.white ? 'w' : 'b';
+    let x = db.hosted[rec.id];
+    if (!x) {
+      x = db.hosted[rec.id] = { id: rec.id, fp, white: rec.white, black: rec.black, reports: [me], status: 'pending', at: Date.now() };
+      save();
+      return json(res, 200, { status: 'pending', you });
+    }
+    if (x.white !== rec.white || x.black !== rec.black) return json(res, 403, { error: 'You did not play in this game' });
+    if (x.status !== 'rated' && x.fp !== fp) { x.status = 'disputed'; save(); }
+    if (x.status === 'disputed') return json(res, 200, { status: 'disputed', you });
+    if (x.status === 'rated') return json(res, 200, { status: 'rated', you, ratingChange: x.ratingChange, rating: sess.user.ratings.online });
+    if (x.reports.includes(me)) return json(res, 200, { status: 'pending', you });
+    // both players agree: rate it like a server game
+    x.reports.push(me);
+    const uw = db.users[rec.white], ub = db.users[rec.black];
+    const sw = rec.result === '1-0' ? 1 : rec.result === '0-1' ? 0 : 0.5;
+    const rw = uw.ratings.online, rb = ub.ratings.online;
+    const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
+    const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+    const g = { reason: rec.reason, tc: rec.tc, rated: true, moves: rec.moves, pgn: rec.pgn };
+    recordResult(uw, 'online', ub.username, rb, sw, nw, g);
+    recordResult(ub, 'online', uw.username, rw, 1 - sw, nb, g);
+    x.status = 'rated'; x.ratingChange = { w: nw - rw, b: nb - rb };
+    save();
+    return json(res, 200, { status: 'rated', you, ratingChange: x.ratingChange, rating: sess.user.ratings.online });
   }
 
   if (p === '/api/game/current') {

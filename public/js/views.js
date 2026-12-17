@@ -130,7 +130,7 @@
       onlineCard.appendChild(h('div', { style: { height: '10px' } }));
       onlineCard.appendChild(btn('🔗 Challenge a friend', 'btn-block', () => challengeModal(tc, rated && !store.isGuest())));
       onlineCard.appendChild(h('div', { style: { height: '10px' } }));
-      onlineCard.appendChild(btn('🏠 Host a match yourself', 'btn-block', () => CW.go('#/host?tc=' + encodeURIComponent(tc)), 'Your browser runs the game and your friend connects straight to you (casual)'));
+      onlineCard.appendChild(btn('🏠 Host a match yourself', 'btn-block', () => CW.go('#/host?tc=' + encodeURIComponent(tc)), 'Your browser runs the game and your friend connects straight to you'));
       const join = h('input', { type: 'text', placeholder: 'Have a code? e.g. K7Q2XM', maxlength: 8, style: { textTransform: 'uppercase' } });
       onlineCard.appendChild(h('div', { class: 'copy-row', style: { marginTop: '10px' } }, join, btn('Join', '', () => { const c = join.value.trim().toUpperCase(); if (c) CW.go('#/join/' + c); })));
       if (CW.api.stats) onlineCard.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px', marginBottom: 0 } }, `● ${CW.api.stats.online} online · ${CW.api.stats.playing} playing · ${CW.api.stats.seeking} looking for a game`));

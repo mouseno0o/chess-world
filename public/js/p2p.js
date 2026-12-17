@@ -36,8 +36,58 @@
       name = CW.LS.get('cw_p2p_name');
       if (!name) { name = 'Guest' + (1000 + Math.floor(Math.random() * 9000)); CW.LS.set('cw_p2p_name', name); }
     }
-    return { name: cleanName(name), rating: signed ? cleanRating(store.profile.ratings.online) : null };
+    return { name: cleanName(name), rating: signed ? cleanRating(store.profile.ratings.online) : null, account: signed ? store.session.username : null };
   }
+  const cleanAccount = a => (typeof a === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(a) ? a : null);
+
+  // ------------------------------------------------------------ rated hosted games
+  // When a rated hosted game ends, BOTH players' browsers send it to the server. The server replays
+  // the moves and changes ratings only when the two reports match. Reports that cannot be sent yet
+  // (offline) wait on the device and go out when the server is reachable again.
+  const hosted = CW.hosted = {
+    subs: new Map(),
+    key() { return store.session ? 'cw_hosted_q:' + store.session.username.toLowerCase() : null; },
+    queue() { const k = this.key(); const q = k && CW.LS.get(k); return Array.isArray(q) ? q : []; },
+    save(q) { const k = this.key(); if (k) CW.LS.set(k, q.slice(-50)); },
+    drop(id) { this.save(this.queue().filter(x => x.report.id !== id)); },
+    on(id, fn) { if (!this.subs.has(id)) this.subs.set(id, new Set()); this.subs.get(id).add(fn); return () => this.subs.get(id).delete(fn); },
+    tell(id, res) { for (const fn of this.subs.get(id) || []) { try { fn(res); } catch (e) { console.error(e); } } },
+    submit(report) {
+      const q = this.queue().filter(x => x.report.id !== report.id);
+      q.push({ report, at: Date.now() });
+      this.save(q);
+      this.send(report);
+    },
+    busy: new Set(),
+    /** sends one report, then keeps asking (for about 2 minutes) until the opponent's report arrives */
+    async send(report) {
+      if (!store.session || this.busy.has(report.id)) return;
+      this.busy.add(report.id);
+      try {
+        for (let tries = 0; tries < 40 && store.session; tries++) {
+          let d;
+          try {
+            d = await CW.api.req('/api/hosted/report', { body: report, token: store.session.token });
+          } catch (e) {
+            if (e.status >= 400 && e.status < 500 && e.status !== 429) { this.drop(report.id); this.tell(report.id, { status: 'error', error: e.message }); }
+            else this.tell(report.id, { status: 'queued' });
+            return;
+          }
+          this.tell(report.id, d);
+          if (d.status !== 'pending') { this.drop(report.id); if (d.status === 'rated') CW.sync.pull(); return; }
+          await new Promise(r => setTimeout(r, 3000));
+        }
+      } finally { this.busy.delete(report.id); }
+    },
+    flush() {
+      if (!store.session || CW.api.online === false) return;
+      for (const x of this.queue()) { if (Date.now() - x.at < 7 * 864e5) this.send(x.report); else this.drop(x.report.id); }
+    },
+  };
+  document.addEventListener('cw:online', e => { if (e.detail) hosted.flush(); });
+  document.addEventListener('cw:auth', () => hosted.flush());
+  setTimeout(() => hosted.flush(), 4000);
+  setInterval(() => hosted.flush(), 5 * 60000);
 
   // ------------------------------------------------------------ invite / reply codes
   const b64u = {
@@ -116,14 +166,16 @@
   // ------------------------------------------------------------ the game, run by the host's browser
   // Same rules and the same game picture as the server (server.js), so the game screen works unchanged.
   class HostMatch {
-    constructor(tc, colorPref, host, guest, onChange) {
+    constructor(tc, colorPref, host, guest, onChange, rated) {
       this.tc = tc; this.host = host; this.guest = guest; this.onChange = onChange;
+      // rated only when both players are signed in, with different accounts
+      this.rated = !!(rated && host.account && guest.account && host.account.toLowerCase() !== guest.account.toLowerCase());
       this.newGame(colorPref === 'white' ? true : colorPref === 'black' ? false : Math.random() < 0.5);
     }
     newGame(hostWhite) {
       const [mins, inc] = this.tc.split('+').map(Number);
-      const H = { who: 'host', name: this.host.name, rating: this.host.rating };
-      const G = { who: 'guest', name: this.guest.name, rating: this.guest.rating };
+      const H = { who: 'host', name: this.host.name, rating: this.host.rating, account: this.host.account || null };
+      const G = { who: 'guest', name: this.guest.name, rating: this.guest.rating, account: this.guest.account || null };
       this.g = {
         id: randId(), white: hostWhite ? H : G, black: hostWhite ? G : H, tc: this.tc, inc: inc * 1000,
         chess: new Chess(), moves: [], clocks: { w: mins * 60000, b: mins * 60000 }, lastMoveAt: Date.now(),
@@ -134,7 +186,7 @@
     view(who) {
       const g = this.g, now = Date.now();
       return {
-        id: g.id, tc: g.tc, rated: false, hosted: true, host: this.colorOf('host'),
+        id: g.id, tc: g.tc, rated: this.rated, hosted: true, host: this.colorOf('host'), accounts: { w: g.white.account, b: g.black.account },
         white: { name: g.white.name, rating: g.white.rating }, black: { name: g.black.name, rating: g.black.rating },
         moves: g.moves.slice(), fen: g.chess.fen(), turn: g.chess.turnColor(),
         status: g.status, result: g.result, reason: g.reason, drawOffer: g.drawOffer, ratingChange: null,
@@ -236,6 +288,7 @@
       this.peer = null; this.match = null; this.state = null;
       this.conn = 'connecting'; this.lastSeen = 0; this.lostAt = 0; this.closed = false;
       this.listeners = new Set(); this.gameSubs = new Set();
+      this.rated = !!o.rated; this.reported = new Set(); this.rc = {}; this.rstat = {};
       this.timer = setInterval(() => this.tick(), 250);
       this.pingAt = 0;
     }
@@ -248,7 +301,7 @@
     newPeer() {
       if (this.peer) this.peer.close();
       const p = this.peer = new Peer();
-      p.onopen = () => { this.lastSeen = Date.now(); this.setConn('connected'); p.send({ t: 'hello', v: 1, name: this.me.name, rating: this.me.rating }); if (this.role === 'host' && this.match) this.publish(); };
+      p.onopen = () => { this.lastSeen = Date.now(); this.setConn('connected'); p.send({ t: 'hello', v: 1, name: this.me.name, rating: this.me.rating, account: this.me.account }); if (this.role === 'host' && this.match) this.publish(); };
       p.onclose = () => { if (this.peer === p) this.setConn(this.conn === 'left' ? 'left' : 'lost'); };
       p.onmessage = msg => this.onMsg(msg);
       return p;
@@ -264,10 +317,10 @@
       if (this.conn === 'lost') this.setConn('connected');
       if (msg.t === 'hello') {
         const first = !this.opp;
-        this.opp = { name: cleanName(msg.name), rating: cleanRating(msg.rating) };
+        this.opp = { name: cleanName(msg.name), rating: cleanRating(msg.rating), account: cleanAccount(msg.account) };
         if (this.role === 'host') {
           if (first) {
-            this.match = new HostMatch(this.tc, this.color, this.me, this.opp, () => this.publish());
+            this.match = new HostMatch(this.tc, this.color, this.me, this.opp, () => this.publish(), this.rated);
             this.set('playing');
           }
           this.publish();
@@ -280,15 +333,40 @@
       } else if (this.role === 'guest' && msg.t === 'state' && msg.s && typeof msg.s === 'object') {
         this.state = msg.s;
         if (this.phase !== 'playing') this.set('playing');
-        this.gameEmit(this.state);
+        this.gameEmit(this.view());
+        this.maybeReport(this.state);
       } else if (this.role === 'guest' && msg.t === 'err') {
         CW.toast(String(msg.msg || 'Move not accepted').slice(0, 80), 'bad');
-        if (msg.s && typeof msg.s === 'object') { this.state = msg.s; this.gameEmit(this.state); }
+        if (msg.s && typeof msg.s === 'object') { this.state = msg.s; this.gameEmit(this.view()); }
       }
     }
+    /** a finished rated game: send it to the server (both players do this) */
+    maybeReport(v) {
+      if (!v || !v.rated || v.status !== 'ended' || v.reason === 'aborted' || v.reason === 'the host left' || this.reported.has(v.id)) return;
+      if (!v.accounts || !v.accounts.w || !v.accounts.b || !['1-0', '0-1', '1/2-1/2'].includes(v.result)) return;
+      if (!store.session || String(v.accounts[v.you]).toLowerCase() !== store.session.username.toLowerCase()) return;
+      const id = v.id;
+      this.reported.add(id);
+      this.rstat[id] = 'pending';
+      hosted.on(id, d => {
+        if (this.closed && d.status !== 'rated') return;
+        this.rstat[id] = d.status; this.rerr = d.error || null;
+        if (d.status === 'rated' && d.ratingChange && !this.rc[id]) {
+          this.rc[id] = d.ratingChange;
+          const delta = d.ratingChange[d.you];
+          CW.toast(`Rated game: ${delta >= 0 ? '+' : ''}${delta} online rating`, delta >= 0 ? 'good' : '');
+        }
+        const cur = this.view();
+        if (cur && cur.id === id) this.gameEmit(cur); else this.gameEmit(null);
+      });
+      hosted.submit({ id, white: v.accounts.w, black: v.accounts.b, tc: v.tc, moves: v.moves, result: v.result, reason: v.reason });
+    }
+    decorate(v) { return v && this.rc[v.id] ? Object.assign({}, v, { ratingChange: this.rc[v.id] }) : v; }
     publish() {
       if (!this.match) return;
-      this.gameEmit(this.match.view('host'));
+      const hv = this.match.view('host');
+      this.gameEmit(this.decorate(hv));
+      this.maybeReport(hv);
       if (this.peer) this.peer.send({ t: 'state', s: this.match.view('guest') });
     }
     tick() {
@@ -301,16 +379,16 @@
       const goneMs = this.conn === 'lost' || this.conn === 'left' ? now - this.lostAt : 0;
       if (this.role === 'host' && this.match) this.match.tick(this.conn === 'left' ? ABANDON_AFTER + 1 : goneMs);
       if (this.role === 'guest' && this.state && this.state.status === 'active' && goneMs > ABANDON_AFTER) {
-        // The host has gone, so nobody can finish the game: end it here.
+        // The host has gone, so nobody can finish the game: end it here (this does not count for rating).
         const s = Object.assign({}, this.state);
         s.status = 'ended'; s.reason = 'the host left'; s.running = null; s.abortIn = null; s.drawOffer = null;
         s.result = s.moves.length < 2 ? '*' : s.you === 'w' ? '1-0' : '0-1';
         if (s.moves.length < 2) s.reason = 'aborted';
         this.state = s;
-        this.gameEmit(s);
+        this.gameEmit(this.view());
       }
     }
-    view() { return this.role === 'host' ? (this.match ? this.match.view('host') : null) : this.state; }
+    view() { return this.decorate(this.role === 'host' ? (this.match ? this.match.view('host') : null) : this.state); }
     act(a, b) {
       if (this.role === 'host') {
         const err = this.match ? this.match.act('host', a, b) : 'No game yet';
@@ -340,7 +418,24 @@
           : c === 'left' ? opp + ' left the match' : 'Connecting…';
       return h('div', { class: 'small', style: { marginTop: '8px' } },
         h('div', { style: { color: c === 'connected' ? 'var(--accent)' : '#e0b050' } }, text),
-        this.role === 'host' ? h('div', { class: 'muted' }, 'You are hosting this match. Keep this tab open until it ends.') : null);
+        this.role === 'host' ? h('div', { class: 'muted' }, 'You are hosting this match. Keep this tab open until it ends.') : null,
+        this.ratingNote());
+    }
+    ratingNote() {
+      const v = this.view();
+      if (!v) return null;
+      if (!v.rated) return this.rated && this.role === 'host' && this.opp && !this.opp.account ? h('div', { class: 'muted' }, this.opp.name + ' is not signed in, so this game is casual.') : null;
+      if (v.status === 'active') return h('div', { class: 'muted' }, 'Rated: counts once both of your results reach the server.');
+      if (v.reason === 'aborted') return null;
+      if (v.reason === 'the host left') return h('div', { class: 'muted' }, 'Not rated: the host left before the game finished.');
+      const st = this.rstat[v.id];
+      const text = st === 'rated' ? '✔ Rating updated on the server.'
+        : st === 'queued' ? 'Your result is saved on this device and will be sent when the server is reachable.'
+          : st === 'disputed' ? 'Not rated: the two players\' results did not match.'
+            : st === 'error' ? 'Not rated: ' + (this.rerr || 'the server refused the result.')
+              : !store.session ? 'Sign in to have this game count.'
+                : 'Waiting for both players\' results to reach the server…';
+      return h('div', { class: st === 'rated' ? '' : 'muted', style: st === 'rated' ? { color: 'var(--accent)' } : null }, text);
     }
     close() {
       if (this.closed) return;
@@ -356,7 +451,7 @@
     async hostViaServer() {
       try {
         await CW.online.ensure();
-        const d = await CW.online.req('/api/room', { tc: this.tc, color: this.color });
+        const d = await CW.online.req('/api/room', { tc: this.tc, color: this.color, rated: this.rated });
         this.code = d.code;
         this.set('waiting');
         this.pollRoom();
@@ -401,12 +496,13 @@
         const r = await CW.online.req('/api/room/' + this.code);
         if (r.mine) return this.fail('This is your own match. Send the link to a friend.');
         if (r.taken) return this.fail('Someone else already joined this match.');
-        this.info = { host: cleanName(r.host), hostRating: cleanRating(r.hostRating), tc: r.tc, color: r.color };
+        this.info = { host: cleanName(r.host), hostRating: cleanRating(r.hostRating), tc: r.tc, color: r.color, rated: !!r.rated };
         this.tc = r.tc;
         this.set('preview');
       } catch (e) { this.fail(e.message); }
     }
     async joinViaServer() {
+      this.me = me();
       this.set('connecting', { error: null });
       const p = this.newPeer();
       try {
@@ -433,7 +529,7 @@
       try {
         const p = this.newPeer();
         const offer = await p.makeOffer();
-        this.invite = await pack({ t: 'i', v: 1, s: offer, tc: this.tc, color: this.color, n: this.me.name, r: this.me.rating });
+        this.invite = await pack({ t: 'i', v: 1, s: offer, tc: this.tc, color: this.color, rated: this.rated, n: this.me.name, r: this.me.rating });
         this.set('invite');
       } catch (e) { this.fail(e.message); }
     }
@@ -455,11 +551,12 @@
         if (!TCS().includes(d.tc)) throw new Error('This invite has an unknown time control.');
         this.inviteSdp = d.s;
         this.tc = d.tc;
-        this.info = { host: cleanName(d.n), hostRating: cleanRating(d.r), tc: d.tc, color: ['white', 'black'].includes(d.color) ? d.color : 'random' };
+        this.info = { host: cleanName(d.n), hostRating: cleanRating(d.r), tc: d.tc, color: ['white', 'black'].includes(d.color) ? d.color : 'random', rated: d.rated === true };
         this.set('preview');
       } catch (e) { this.fail(e.message); }
     }
     async replyWithCode() {
+      this.me = me();
       this.set('starting', { error: null });
       try {
         const p = this.newPeer();
@@ -487,7 +584,8 @@
   const spinner = text => h('div', { class: 'searching' }, h('div', { class: 'spinner' }), text);
   const colorWord = (c, forGuest) => c === 'random' ? 'a random colour' : forGuest ? (c === 'white' ? 'Black' : 'White') : (c === 'white' ? 'White' : 'Black');
   const baseUrl = () => location.origin + location.pathname;
-  const privacyNote = () => h('p', { class: 'muted small', style: { margin: '12px 0 0' } }, 'Hosted games are casual (unrated). A direct connection shares each player\'s network (IP) address with the other player.');
+  const privacyNote = () => h('p', { class: 'muted small', style: { margin: '12px 0 0' } }, 'A direct connection shares each player\'s network (IP) address with the other player.');
+  const ratedWord = r => (r ? 'Rated' : 'Casual');
 
   function copyRow(value, rows) {
     const field = rows ? h('textarea', { readonly: true, rows, style: { width: '100%', fontFamily: 'monospace', fontSize: '12px', wordBreak: 'break-all' }, onclick: e => e.target.select() }, value)
@@ -513,15 +611,17 @@
       view.appendChild(lobby(S));
     }
     const off = S.on(draw);
+    const onAuth = () => { if (S.phase === 'preview') draw(); };
+    document.addEventListener('cw:auth', onAuth);
     draw();
-    return () => { off(); if (inner) inner(); };
+    return () => { off(); document.removeEventListener('cw:auth', onAuth); if (inner) inner(); };
   }
 
   function lobby(S) {
     const cancel = btn('Cancel', '', () => { S.close(); CW.go('#/play'); });
     const head = S.role === 'host'
-      ? h('p', { class: 'muted' }, `${S.tc} · You play ${colorWord(S.color)} · Casual`)
-      : S.info ? h('p', { class: 'muted' }, `${S.info.tc} · You play ${colorWord(S.info.color, true)} · Casual`) : null;
+      ? h('p', { class: 'muted' }, `${S.tc} · You play ${colorWord(S.color)} · ${ratedWord(S.rated)}`)
+      : S.info ? h('p', { class: 'muted' }, `${S.info.tc} · You play ${colorWord(S.info.color, true)} · ${ratedWord(S.info.rated && store.session)}`) : null;
     switch (S.phase) {
       case 'starting':
         return card(h('h2', null, S.role === 'host' ? 'Setting up your match…' : 'Joining…'), spinner(S.role === 'host' ? 'Preparing the connection' : 'Waiting for the host to start the game'));
@@ -551,8 +651,14 @@
       case 'preview': {
         const i = S.info;
         const accept = btn('Accept', 'btn-primary', () => (S.mode === 'server' ? S.joinViaServer() : S.replyWithCode()));
+        const signedIn = !!store.session;
+        const note = !i.rated ? null : signedIn
+          ? h('p', { class: 'muted small' }, 'It counts for your online rating once both of your results reach the Chess World server and match.')
+          : h('div', { class: 'banner gold', style: { margin: '0 0 12px' } }, 'This is a rated match, but you are not signed in, so it will be played casual. ',
+            btn('Sign in', 'btn-sm', () => CW.authModal('login')));
         return card(h('h2', null, '⚔️ You have been challenged!'),
-          h('p', null, h('b', null, i.host), i.hostRating ? ` (${i.hostRating})` : '', ` invites you to a casual ${i.tc} game. You play ${colorWord(i.color, true)}.`),
+          h('p', null, h('b', null, i.host), i.hostRating ? ` (${i.hostRating})` : '', ` invites you to a ${i.rated && signedIn ? 'rated' : 'casual'} ${i.tc} game. You play ${colorWord(i.color, true)}.`),
+          note,
           h('p', { class: 'muted small' }, i.host + ' hosts this game in their browser, and you connect straight to them.'),
           h('div', { class: 'btn-row' }, btn('Decline', '', () => { S.close(); CW.go('#/'); }), accept), privacyNote());
       }
@@ -580,10 +686,20 @@
     if (!CW.p2p.supported()) return unsupported(view);
     let tc = TCS().includes(q.tc) ? q.tc : (CW.LS.get('cw_tc') || '10+0');
     let color = 'random';
+    let rated = !!store.session;
     let mode = CW.api.online === false || q.mode === 'codes' ? 'codes' : 'server';
     const box = h('div');
     view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Host a match'), h('p', { class: 'muted' }, 'You host the game in your browser and your friend connects straight to you.'))));
     view.appendChild(box);
+    function ratedRow() {
+      const signed = !!store.session;
+      const sw = h('input', { type: 'checkbox' });
+      sw.checked = rated && signed; sw.disabled = !signed;
+      sw.addEventListener('change', () => { rated = sw.checked; });
+      return h('div', { style: { marginTop: '12px' } },
+        h('label', { class: 'switch' }, h('span', null, 'Rated game', signed ? null : h('span', { class: 'muted small' }, ' — sign in to play rated')), sw),
+        h('p', { class: 'muted small', style: { margin: '4px 0 12px' } }, 'Rated hosted games change your online rating once both players\' browsers send the server the same result. Your friend must be signed in too, otherwise the game is casual.'));
+    }
     function render() {
       box.innerHTML = '';
       const g = h('div', { class: 'tc-grid' });
@@ -600,13 +716,14 @@
         h('h3', null, 'Time control'), g, h('div', { style: { height: '12px' } }),
         h('h3', null, 'Your colour'), cp, h('div', { style: { height: '12px' } }),
         h('h3', null, 'How your friend connects'), how,
+        ratedRow(),
         h('p', { class: 'muted small' }, mode === 'server'
           ? 'Send one link. The Chess World server only introduces your two browsers; the game itself runs on your device.'
           : serverOk ? 'No server involved: you send an invite link, your friend sends back a reply code.'
             : 'The Chess World server is not reachable, so you and your friend swap two codes instead: you send an invite link, they send back a reply code.'),
         btn('Host match', 'btn-primary btn-lg btn-block', () => {
           CW.LS.set('cw_tc', tc);
-          const S = CW.p2p.current = new Session('host', { mode, tc, color });
+          const S = CW.p2p.current = new Session('host', { mode, tc, color, rated: rated && !!store.session });
           view.innerHTML = '';
           cleanup = mountSession(view, S);
           if (mode === 'server') S.hostViaServer(); else S.hostWithCodes();
@@ -616,8 +733,10 @@
     let cleanup = null;
     render();
     const onOnline = () => { if (!cleanup) { if (CW.api.online === false) mode = 'codes'; render(); } };
+    const onAuth = () => { if (!cleanup) { rated = !!store.session; render(); } };
     document.addEventListener('cw:online', onOnline);
-    return () => { document.removeEventListener('cw:online', onOnline); if (cleanup) cleanup(); };
+    document.addEventListener('cw:auth', onAuth);
+    return () => { document.removeEventListener('cw:online', onOnline); document.removeEventListener('cw:auth', onAuth); if (cleanup) cleanup(); };
   });
 
   // #/guest/CODE (through the server) or #/guest?c=INVITE (codes, no server)
