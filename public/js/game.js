@@ -34,6 +34,19 @@
     return el;
   }
 
+  // ------------------------------------------------------------ move coach: rates your moves from brilliant to blunder
+  const COACH = {
+    brilliant: { sym: '!!', name: 'Brilliant', say: 'A brilliant sacrifice!' },
+    best: { sym: '★', name: 'Best move', say: 'That was the best move.' },
+    excellent: { sym: '!', name: 'Excellent', say: 'Excellent move.' },
+    good: { sym: '✓', name: 'Good', say: 'A solid move.' },
+    inaccuracy: { sym: '?!', name: 'Inaccuracy', say: 'Slightly better was {best}.' },
+    mistake: { sym: '?', name: 'Mistake', say: 'Better was {best}.' },
+    blunder: { sym: '??', name: 'Blunder', say: 'Ouch! {best} was much better.' },
+  };
+  CW.classifyMove = ChessAI.classifyMove;
+  CW.COACH = COACH;
+
   // ------------------------------------------------------------ the game view
   class GameView {
     /**
@@ -47,6 +60,7 @@
       this.fens = [this.chess.fen()];
       this.viewPly = null; // null = live
       this.over = false;
+      this.labels = {}; // ply -> { kind, text }
       const s = store.settings();
 
       this.top = playerBar();
@@ -55,6 +69,7 @@
       this.evalEl = h('div', { class: 'eval-bar hidden' }, h('div', { class: 'eb-white' }), h('div', { class: 'eb-text' }));
       this.movesEl = h('div', { class: 'moves' });
       this.statusEl = h('div', { class: 'status-line' });
+      this.coachEl = h('div', { class: 'coach-line hidden', 'aria-live': 'polite' });
       this.controls = h('div', { class: 'btn-row' });
       this.extra = h('div', { class: 'side-extra' });
       const navRow = h('div', { class: 'nav-row' },
@@ -66,7 +81,7 @@
       this.root = h('div', { class: 'game' },
         h('div', { class: 'board-col' }, this.top.root, h('div', { class: 'board-wrap' }, this.evalEl, this.boardEl), this.bottom.root),
         h('div', { class: 'side-col' },
-          h('div', { class: 'card' }, cfg.title ? h('h3', null, cfg.title) : null, this.statusEl),
+          h('div', { class: 'card' }, cfg.title ? h('h3', null, cfg.title) : null, this.statusEl, this.coachEl),
           cfg.side || null,
           h('div', { class: 'card' }, this.movesEl, h('div', { style: { height: '8px' } }), navRow),
           h('div', { class: 'card' }, this.controls),
@@ -100,6 +115,7 @@
     }
 
     destroy() {
+      this.destroyed = true;
       clearInterval(this._timer);
       document.removeEventListener('keydown', this._key);
       document.removeEventListener('cw:profile', this._settings);
@@ -149,11 +165,67 @@
 
     _userMove(from, to, promo) {
       if (this.viewPly !== null || this.over) return false;
+      const fenBefore = this.chess.fen();
       const mv = this.apply({ from, to, promotion: promo });
       if (!mv) return false;
+      if (this.cfg.coach && store.settings().coach !== false) this._review(this.fens.length - 1, fenBefore, mv);
       if (this.cfg.onUserMove) this.cfg.onUserMove(mv);
       return true;
     }
+
+    /** Rate a move with the coach engine; labels show live, or after the game when cfg.coach === 'end'. */
+    async _review(ply, fenBefore, mv) {
+      const opts = { depth: 10, timeMs: 450, analysis: true };
+      const fenAfter = this.fens[ply];
+      try {
+        const best = await CW.coach.search({ startFen: fenBefore, moves: [], opts });
+        const uci = mv.from + mv.to + (mv.promotion || '');
+        const after = best.move === uci ? best.score : -(await CW.coach.search({ startFen: fenBefore, moves: [uci], opts })).score;
+        if (this.destroyed || this.fens[ply] !== fenAfter) return; // taken back meanwhile
+        const kind = CW.classifyMove(best.score, after, best.move, mv, fenAfter);
+        let bestSan = best.move;
+        try { bestSan = new Chess(fenBefore).move(best.move).san; } catch (e) { /* keep uci */ }
+        const drop = Math.max(0, ChessAI.winPct(best.score) - ChessAI.winPct(after));
+        this.labels[ply] = { kind, color: mv.color, drop, sq: mv.to, text: `${mv.san}: ${COACH[kind].say.replace('{best}', bestSan)}` };
+        if (this._coachVisible()) {
+          if (kind === 'brilliant') CW.sound.play('unlock');
+          this._paintCoach();
+        }
+      } catch (e) { /* engine stopped or busy: skip this move */ }
+    }
+    _coachVisible() { return this.cfg.coach === 'live' || this.over; }
+    _paintCoach() {
+      if (!this.cfg.coach) return;
+      const n = this.fens.length - 1;
+      const ply = this.viewPly === null ? n : this.viewPly;
+      const vis = this._coachVisible();
+      // live view: show your latest rated move even after the reply was played
+      const shown = !vis ? null : this.labels[ply] ? ply : (this.viewPly === null && this.labels[ply - 1] ? ply - 1 : null);
+      const lab = shown !== null ? this.labels[shown] : null;
+      this.board.setBadge(lab ? lab.sq : null, lab ? lab.kind : null, lab ? COACH[lab.kind].sym : '');
+      this.coachEl.classList.toggle('hidden', !lab);
+      this.coachEl.className = 'coach-line' + (lab ? ' ck-' + lab.kind : ' hidden');
+      this.coachEl.innerHTML = '';
+      if (lab) this.coachEl.append(h('span', { class: 'coach-sym' }, COACH[lab.kind].sym), h('div', null, h('b', null, COACH[lab.kind].name), h('div', { class: 'small' }, lab.text)));
+      if (vis) for (const cell of this.movesEl.querySelectorAll('.mv[data-ply]')) {
+        const l = this.labels[+cell.dataset.ply];
+        if (l && !cell.querySelector('.mq')) cell.appendChild(h('span', { class: 'mq ck-' + l.kind, title: COACH[l.kind].name }, COACH[l.kind].sym));
+      }
+    }
+    /** End-of-game card: accuracy (lichess-style, from win% lost per move) and label counts for one side. */
+    coachSummary(color, title) {
+      const ls = Object.values(this.labels).filter(l => l.color === color);
+      if (!ls.length) return null;
+      const acc = Math.round(ls.reduce((a, l) => a + Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * l.drop) - 3.1669)), 0) / ls.length);
+      const counts = h('div', { class: 'sum-counts' });
+      for (const k of Object.keys(COACH)) {
+        const n = ls.filter(l => l.kind === k).length;
+        if (n) counts.appendChild(h('span', { class: 'sum-chip ck-' + k, title: COACH[k].name }, h('b', null, COACH[k].sym), ' ', String(n), ' ', COACH[k].name));
+      }
+      return h('div', { class: 'coach-summary' }, h('div', { class: 'sum-acc' }, h('div', { class: 'muted small' }, title || (color === 'w' ? 'White' : 'Black') + ' accuracy'), h('div', { class: 'big-stat' }, acc + '%')), counts);
+    }
+    /** Call when the game ends so 'end'-mode labels appear. */
+    revealCoach() { this.over = true; this._paintCoach(); }
 
     /** apply a move to the live game; returns verbose move or null */
     apply(input, opts) {
@@ -170,6 +242,7 @@
 
     undo(n) {
       for (let i = 0; i < (n || 1); i++) { if (!this.chess.undo()) break; this.fens.pop(); }
+      for (const k in this.labels) if (+k >= this.fens.length) delete this.labels[k];
       this._legalCache = null;
       this.viewPly = null;
       this.refresh(true);
@@ -199,6 +272,7 @@
       this.board.setPosition(fen, { lastMove: mv ? [mv.from, mv.to] : null, check, animate });
       this._renderMoves(hist, ply);
       this._renderCaptured(fen);
+      this._paintCoach();
       if (this.cfg.onPosition) this.cfg.onPosition(fen, ply, hist.length);
     }
 
@@ -234,7 +308,7 @@
           el.appendChild(row);
           if (!isWhite) row.appendChild(h('span', { class: 'mv' }, '…'));
         }
-        const cell = h('span', { class: 'mv' + (i + 1 === ply ? ' cur' : ''), onclick: () => this.go(i + 1) }, m.san);
+        const cell = h('span', { class: 'mv' + (i + 1 === ply ? ' cur' : ''), 'data-ply': String(i + 1), onclick: () => this.go(i + 1) }, m.san);
         row.appendChild(cell);
         if (!isWhite) num++;
       });
@@ -331,7 +405,7 @@
     const ratedBadge = h('span', { class: 'badge ' + (rated ? 'gold' : '') }, rated ? 'Rated' : 'Casual');
     side.appendChild(h('div', { style: { marginTop: '10px' } }, ratedBadge, ' ', tc ? h('span', { class: 'badge blue' }, '⏱ ' + o.tc) : null));
 
-    const gv = new GameView(container, {
+    const gv = new GameView(container, { coach: 'live',
       startFen: saved ? saved.startFen : undefined,
       moves: saved ? saved.moves : [],
       orientation: color,
@@ -428,7 +502,7 @@
       showResult(rt, reason, rated && moves >= 2 ? { before, after } : null, [
         { label: 'Analyze', onClick: () => CW.openAnalysis(gv.startFen, gv.uciMoves(), color) },
         { label: 'Rematch', cls: 'btn-primary', onClick: () => CW.go(`#/bot/${bot.id}?color=${color === 'w' ? 'b' : 'w'}&rated=${rated ? 1 : 0}&tc=${o.tc || 'none'}&t=${Date.now()}`) },
-      ]);
+      ], gv.coachSummary(color, 'Your accuracy'));
     }
 
     async function makeCasual(what) {
@@ -490,13 +564,21 @@
     return () => { if (!ended) persist(); CW.engine.stop(); gv.destroy(); };
   };
 
-  function showResult(rt, reason, rating, actions) {
+  function showResult(rt, reason, rating, actions, extra) {
     const body = h('div', null, h('div', { class: 'result-big' }, rt.title), h('p', { class: 'muted', style: { textAlign: 'center', margin: '4px 0' } }, 'by ' + reason));
     if (rating) {
       const d = rating.after - rating.before;
       body.appendChild(h('div', { class: 'rating-delta' }, 'Rating: ', h('b', null, String(rating.after)), ' ', h('span', { class: d >= 0 ? 'up' : 'down' }, (d >= 0 ? '+' : '') + d)));
     }
+    for (const x of [].concat(extra || [])) if (x) body.appendChild(x);
+    if (rt.score === 1) body.appendChild(confetti());
     CW.modal({ title: 'Game over', body, actions: [{ label: 'Close' }].concat(actions || []) });
+  }
+  function confetti() {
+    const box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+    const cols = ['#4caf7d', '#f4b740', '#5ab0ff', '#ff6fb1', '#b48cff'];
+    for (let i = 0; i < 36; i++) box.appendChild(h('i', { style: { left: Math.random() * 100 + '%', background: cols[i % cols.length], animationDelay: Math.random() * 0.6 + 's', animationDuration: 1.4 + Math.random() + 's', transform: `rotate(${Math.random() * 360}deg)` } }));
+    return box;
   }
   CW.showResult = showResult;
 
@@ -511,7 +593,7 @@
     flipToggle.addEventListener('change', () => { autoFlip = flipToggle.checked; store.setSetting('autoFlip', autoFlip); if (autoFlip) gv.board.setOrientation(gv.turn()), gv.setPlayers(gv.players); });
     const side = h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { style: { fontSize: '1.6rem' } }, '👥'), h('div', null, h('b', null, 'Pass & Play'), h('div', { class: 'muted small' }, 'Offline — two players share this device.'))),
       h('label', { class: 'switch', style: { marginTop: '8px' } }, h('span', null, 'Flip board after each move'), flipToggle));
-    const gv = new GameView(container, {
+    const gv = new GameView(container, { coach: 'live',
       orientation: 'w', players: { w: { name: o.white || 'White' }, b: { name: o.black || 'Black' } },
       movable: () => !ended, clock, side,
       onUserMove: mv => {
@@ -530,7 +612,7 @@
       gv.setStatus(`<b>${rt.title}</b> <span class="muted">· ${CW.esc(reason)}</span>`);
       CW.sound.play('end');
       controls();
-      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + '&t=' + Date.now()) }]);
+      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + '&t=' + Date.now()) }], [gv.coachSummary('w'), gv.coachSummary('b')]);
     }
     function controls() {
       const c = gv.controls; c.innerHTML = '';
@@ -680,7 +762,7 @@
 
     function build(s) {
       wrap.innerHTML = '';
-      gv = new GameView(wrap, {
+      gv = new GameView(wrap, { coach: 'end',
         orientation: s.you || 'w', players: players(s), moves: s.moves,
         movable: c => st && st.status === 'active' && st.you === c,
         clock, side: h('div', null, sideCard, drawBanner),
@@ -726,7 +808,7 @@
       render();
       if (s.status === 'ended' && !shownEnd) {
         shownEnd = true;
-        gv.over = true;
+        gv.revealCoach();
         if (prevStatus === 'active' || prevStatus === undefined && s.moves.length) CW.sound.play('end');
         if (prevStatus === 'active') {
           const rt = s.reason === 'aborted' ? { title: 'Game aborted' } : resultText({ result: s.result }, s.you);
@@ -734,7 +816,7 @@
           const myRating = s.you ? (s.you === 'w' ? s.white.rating : s.black.rating) : null;
           showResult(rt, s.reason, rc != null && myRating ? { before: myRating, after: myRating + rc } : null, [
             { label: 'Rematch', cls: 'btn-primary', onClick: () => rematch() },
-          ]);
+          ], s.you ? gv.coachSummary(s.you, 'Your accuracy') : null);
           if (store.session && !p2p) setTimeout(() => CW.sync.pull(), 600);
         }
       }
@@ -888,7 +970,7 @@
     const side = h('div', { class: 'card' },
       h('label', { class: 'switch' }, h('span', null, '🔍 Engine analysis'), engineToggle), lines);
     let gv = null;
-    gv = new GameView(container, {
+    gv = new GameView(container, { coach: 'live',
       startFen, moves: o.moves || [], orientation: o.orientation || 'w', title: 'Analysis board',
       players: { w: { name: 'White' }, b: { name: 'Black' } },
       movable: () => true, side,

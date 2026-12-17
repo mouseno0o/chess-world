@@ -185,6 +185,21 @@
 
     setArrows(arrows) { this.arrows = arrows || []; this._drawArrows(); }
 
+    /** Small move-quality badge in the corner of a square (sq null = none). */
+    setBadge(sq, kind, text) {
+      if (!this.badgeEl) { this.badgeEl = document.createElement('div'); this.badgeEl.className = 'cwb-badge-wrap'; this.el.appendChild(this.badgeEl); }
+      this.badge = sq ? { sq, kind, text } : null;
+      this._placeBadge();
+    }
+    _placeBadge() {
+      if (!this.badgeEl) return;
+      const b = this.badge;
+      this.badgeEl.hidden = !b;
+      if (!b) return;
+      this._place(this.badgeEl, b.sq);
+      this.badgeEl.innerHTML = `<span class="cwb-badge ck-${b.kind}">${b.text}</span>`;
+    }
+
     _drawArrows() {
       const svg = this.arrowLayer;
       let html = '<defs>';
@@ -215,6 +230,7 @@
         cl.toggle('cap', isDest && !!this.pieces[sq]);
         for (const c of ['star', 'good', 'bad', 'hint', 'target']) cl.toggle('mk-' + c, this.marks[sq] === c);
       }
+      this._placeBadge();
     }
 
     _dests(sq) { return this.opts.dests ? (this.opts.dests(sq) || []) : []; }

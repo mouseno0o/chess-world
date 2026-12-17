@@ -20,12 +20,12 @@ const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
-const START_RATING = 800;
+const START_RATING = 100;
 
 // ---------------------------------------------------------------- storage
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, hosted: {} };
+let db = { users: {}, sessions: {}, hosted: {}, friendCodes: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh database */ }
 let saveTimer = null;
 function save(now) {
@@ -75,6 +75,22 @@ function profileCard(u) {
   return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10) };
 }
 
+// ---------------------------------------------------------------- friends
+const INVITE_TTL = 600e3;
+function friendCode(u) {
+  if (!u.friendCode) {
+    let c;
+    do { c = String(crypto.randomInt(100000000, 1000000000)); } while (db.friendCodes[c]);
+    u.friendCode = c; db.friendCodes[c] = u.key; save();
+  }
+  return u.friendCode;
+}
+function friendView(u) {
+  const x = idents.get('u:' + u.key);
+  return { username: u.username, ratings: u.ratings, online: !!(x && x.sockets.size) };
+}
+function liveInvites(u) { return (u.invites || []).filter(i => Date.now() - i.at < INVITE_TTL && challenges.has(i.code)); }
+
 // ---------------------------------------------------------------- sessions / identities
 const guests = new Map(); // token -> {name, created}
 function sessionFrom(req, url) {
@@ -122,6 +138,13 @@ const QUICK_CHAT = ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 
 const games = new Map();
 let seeks = []; // {id, tc, rated, rating, name, at}
 const challenges = new Map();
+function makeChallenge(sess, b) {
+  const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+  let code;
+  do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || challenges.has(code));
+  challenges.set(code, { code, creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() });
+  return code;
+}
 // Player-hosted matches: the server only passes WebRTC connection details between the two browsers.
 // A rated hosted game counts once BOTH players' browsers report the same game (see /api/hosted/report).
 let lastHostedSweep = 0;
@@ -225,11 +248,11 @@ function endGame(g, result, reason) {
   if (!aborted) {
     if (g.rated && uw && ub) {
       const rw = uw.ratings.online, rb = ub.ratings.online;
-      const nw = Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb)));
-      const nb = Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw)));
+      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
+      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
       g.ratingChange = { w: nw - rw, b: nb - rb };
-      recordResult(uw, 'online', ub.username, rb, sw, Math.max(100, nw), g);
-      recordResult(ub, 'online', uw.username, rw, 1 - sw, Math.max(100, nb), g);
+      recordResult(uw, 'online', ub.username, rb, sw, nw, g);
+      recordResult(ub, 'online', uw.username, rw, 1 - sw, nb, g);
     } else {
       if (uw) recordResult(uw, 'online', g.black.name, g.black.rating, sw, null, g);
       if (ub) recordResult(ub, 'online', g.white.name, g.white.rating, 1 - sw, null, g);
@@ -451,6 +474,53 @@ async function api(req, res, url) {
     return json(res, 200, { user: publicUser(sess.user) });
   }
 
+  if (p === '/api/friends' || p.startsWith('/api/friends/')) {
+    if (!sess.user) return json(res, 403, { error: 'Create an account to add friends' });
+    const me = sess.user;
+    me.friends = me.friends || [];
+    if (p === '/api/friends' && m === 'GET') {
+      return json(res, 200, { code: friendCode(me), friends: me.friends.map(k => db.users[k]).filter(Boolean).map(friendView), invites: liveInvites(me) });
+    }
+    if (m !== 'POST') return json(res, 404, { error: 'Not found' });
+    const b = await readBody(req);
+    if (p === '/api/friends/add') {
+      const code = String(b.code || '').replace(/\D/g, '');
+      if (!/^\d{9}$/.test(code)) return json(res, 400, { error: 'Friend codes are 9 digits' });
+      if (limited(req, 'friend', 30, 600e3)) return json(res, 429, { error: 'Too many attempts, try again later' });
+      const other = db.users[db.friendCodes[code]];
+      if (!other) return json(res, 404, { error: 'No player has that friend code' });
+      if (other.key === me.key) return json(res, 400, { error: 'That is your own friend code' });
+      if (me.friends.includes(other.key)) return json(res, 409, { error: 'You are already friends' });
+      if (me.friends.length >= 200) return json(res, 400, { error: 'Friend list is full' });
+      me.friends.push(other.key);
+      other.friends = other.friends || [];
+      if (!other.friends.includes(me.key)) other.friends.push(me.key);
+      save();
+      return json(res, 200, { friend: friendView(other) });
+    }
+    const other = db.users[String(b.username || '').toLowerCase()];
+    if (p === '/api/friends/remove') {
+      if (other) other.friends = (other.friends || []).filter(k => k !== me.key);
+      me.friends = me.friends.filter(k => !other || k !== other.key);
+      save();
+      return json(res, 200, { ok: true });
+    }
+    if (p === '/api/friends/invite') {
+      if (!other || !me.friends.includes(other.key)) return json(res, 404, { error: 'Not on your friend list' });
+      const code = makeChallenge(sess, b);
+      other.invites = liveInvites(other).filter(i => i.from !== me.username).concat({ from: me.username, code, tc: challenges.get(code).tc, rated: challenges.get(code).rated, at: Date.now() }).slice(-10);
+      save();
+      send('u:' + other.key, 'invite', { from: me.username, code });
+      return json(res, 200, { code });
+    }
+    if (p === '/api/friends/dismiss') {
+      me.invites = liveInvites(me).filter(i => i.code !== String(b.code || ''));
+      save();
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: 'Not found' });
+  }
+
   if (p === '/api/seek' && m === 'POST') {
     const b = await readBody(req);
     const tc = TIME_CONTROLS[b.tc] ? b.tc : '5+0';
@@ -475,14 +545,7 @@ async function api(req, res, url) {
     seeks = seeks.filter(s => s.id !== sess.id);
     return json(res, 200, { ok: true });
   }
-  if (p === '/api/challenge' && m === 'POST') {
-    const b = await readBody(req);
-    const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
-    let code;
-    do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || challenges.has(code));
-    challenges.set(code, { code, creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() });
-    return json(res, 200, { code });
-  }
+  if (p === '/api/challenge' && m === 'POST') return json(res, 200, { code: makeChallenge(sess, await readBody(req)) });
   const cm = /^\/api\/challenge\/([A-Za-z0-9]+)(\/(accept|cancel))?$/.exec(p);
   if (cm) {
     const c = challenges.get(cm[1].toUpperCase());

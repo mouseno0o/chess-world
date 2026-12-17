@@ -47,6 +47,13 @@
   const SKINS = [
     { id: 'classic', name: 'Classic', unlock: 0, light: ['#ffffff', '#dcdcdc', '#262626', '#262626'], dark: ['#555555', '#141414', '#000000', '#e6e6e6'], desc: 'Timeless tournament pieces.' },
     { id: 'parchment', name: 'Parchment', unlock: 0, light: ['#fbf3e0', '#eadbb5', '#4a3b22', '#4a3b22'], dark: ['#3d3a36', '#24221f', '#0d0c0b', '#d8ccb0'], flat: true, desc: 'Soft, flat and easy on the eyes.' },
+    { id: 'bubblegum', name: 'Bubblegum', unlock: 200, light: ['#fff5fb', '#ffc6e4', '#b0336f', '#b0336f'], dark: ['#2ec4b6', '#0b5f58', '#04302c', '#d6fff9'], flat: true, desc: 'Sweet pastel pop.' },
+    { id: 'forest', name: 'Forest', unlock: 300, light: ['#f1f7df', '#b9d38a', '#3d5a1e', '#4e7027'], dark: ['#4f7a35', '#1d3312', '#0a1606', '#d3eab3'], grain: true, desc: 'Moss and old oak.' },
+    { id: 'sunset', name: 'Sunset', unlock: 400, light: ['#fff3d6', '#ffb36b', '#9c3d12', '#9c3d12'], dark: ['#7b3fa0', '#2a0f3d', '#12051c', '#ffc78f'], desc: 'Warm skies over a violet sea.' },
+    { id: 'cobalt', name: 'Cobalt', unlock: 500, light: ['#eef3ff', '#b5c7f5', '#1f3c99', '#1f3c99'], dark: ['#2346b5', '#0a1640', '#030a22', '#c7d6ff'], shine: true, desc: 'Glazed like fine porcelain.' },
+    { id: 'copper', name: 'Copper', unlock: 600, light: ['#fff1e3', '#e3a873', '#7a3a10', '#7a3a10'], dark: ['#a55a2a', '#3b1606', '#1a0902', '#ffd2a8'], shine: true, desc: 'Hammered and polished metal.' },
+    { id: 'sakura', name: 'Sakura', unlock: 700, light: ['#ffffff', '#ffd9e6', '#b8577a', '#b8577a'], dark: ['#5b3a4a', '#25131c', '#0f070b', '#ffc2d6'], glow: ['#ffd1e1', '#ff8fb5'], desc: 'Cherry blossoms in spring.' },
+    { id: 'toxic', name: 'Toxic', unlock: 800, light: ['#f4ffe0', '#b8ff3c', '#3c6b00', '#3c6b00'], dark: ['#3a1d5c', '#12051f', '#9dff1f', '#9dff1f'], glow: ['#c6ff5a', '#9dff1f'], desc: 'Radioactive and proud of it.' },
     { id: 'walnut', name: 'Walnut', unlock: 900, light: ['#f6deac', '#cf9e5e', '#5b3816', '#7a4d22'], dark: ['#8a5530', '#3a1f0d', '#1d0f05', '#e9c08e'], grain: true, desc: 'Hand-carved maple and walnut.' },
     { id: 'ocean', name: 'Ocean', unlock: 1000, light: ['#f0fbff', '#9fd7f2', '#0b4f6c', '#0b4f6c'], dark: ['#2f86c4', '#0b2d52', '#04162a', '#bfe7ff'], desc: 'Deep blue tides.' },
     { id: 'marble', name: 'Marble', unlock: 1100, light: ['#ffffff', '#cfd5dc', '#4d535b', '#8a929c'], dark: ['#6a6f78', '#1b1d22', '#050607', '#c8ced6'], veins: true, desc: 'Polished stone with fine veins.' },
@@ -58,6 +65,13 @@
     { id: 'galaxy', name: 'Galaxy', unlock: 2200, light: ['#f4ecff', '#a68bff', '#3b1f8c', '#3b1f8c'], dark: ['#3b1a78', '#070114', '#c9b6ff', '#c9b6ff'], stars: true, glow: ['#b9a3ff', '#7b55ff'], desc: 'Forged among the stars.' },
     { id: 'inferno', name: 'Inferno', unlock: 2400, light: ['#fff6cf', '#ff9f30', '#a63100', '#a63100'], dark: ['#a10f00', '#1f0000', '#ff7a1a', '#ffb066'], glow: ['#ffb347', '#ff4d00'], desc: 'Burning with fighting spirit.' },
     { id: 'prism', name: 'Prism', unlock: 2600, light: ['#ffffff', '#e8e8ff', '#6a5acd', '#ff5fa2'], dark: ['#2d2d6e', '#0b0b24', '#7df9ff', '#ffe066'], rainbow: true, shine: true, glow: ['#ffffff', '#7df9ff'], desc: 'The legendary skin of grandmasters.' },
+    // Puzzle skins: unlock by total puzzles solved (`puzzles`) instead of rating.
+    { id: 'jigsaw', name: 'Jigsaw', unlock: 0, puzzles: 10, light: ['#fffbe6', '#ffd95a', '#8a6100', '#8a6100'], dark: ['#3f7fd8', '#123a75', '#06193a', '#ffe48a'], flat: true, desc: 'Every piece fits.' },
+    { id: 'tactician', name: 'Tactician', unlock: 0, puzzles: 25, light: ['#f7f9fb', '#b9c3cf', '#2f3b49', '#2f3b49'], dark: ['#5a6878', '#1a222c', '#06090d', '#dce5ef'], shine: true, desc: 'Steel nerves, sharp eyes.' },
+    { id: 'riddle', name: 'Riddler', unlock: 0, puzzles: 50, light: ['#f6f0ff', '#c8b0f5', '#4b2a8c', '#4b2a8c'], dark: ['#3a1f6e', '#0f0624', '#c4f57a', '#c4f57a'], stars: true, desc: 'Answers hidden in the stars.' },
+    { id: 'enigma', name: 'Enigma', unlock: 0, puzzles: 100, light: ['#0e1a14', '#06100b', '#39ff88', '#39ff88'], dark: ['#1b0f22', '#08040c', '#ff3df2', '#ff3df2'], glow: ['#39ff88', '#ff3df2'], width: 3.2, desc: 'Code-breaker green and cipher pink.' },
+    { id: 'sphinx', name: 'Sphinx', unlock: 0, puzzles: 250, light: ['#fff8e6', '#e8c98a', '#7a5a1c', '#2c8a8a'], dark: ['#2c6e6e', '#0d2a2a', '#e8c98a', '#e8c98a'], shine: true, veins: true, desc: 'Sandstone and lapis from an ancient riddle.' },
+    { id: 'oracle', name: 'Oracle', unlock: 0, puzzles: 500, light: ['#ffffff', '#fff1c4', '#c28b00', '#ff6fb1'], dark: ['#1d1450', '#05021a', '#ffd76a', '#9ff4ff'], rainbow: true, stars: true, glow: ['#fff3b0', '#ffd76a'], desc: 'Sees every combination. 500 puzzles solved.' },
   ];
 
   function svgFor(skin, color, type) {

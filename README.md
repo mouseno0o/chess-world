@@ -167,11 +167,12 @@ To add online play, run `server.js` somewhere else. Then:
 
 ## How ratings and skins work
 
-- Everyone starts at **800**. Ratings use the standard Elo formula with K = 40 for your first 30 games, then 20 (or 10 above 2000).
+- Everyone starts at **100**, and no rating can drop below 100. Ratings use the standard Elo formula with K = 40 for your first 30 games, then 20 (or 10 above 2000).
 - **Online rating**: the server calculates it, and only rated games between two signed-in players count. That includes rated player-hosted games, once both players' reports reach the server and match.
 - **Vs Bots rating**: each bot has a fixed rating. Using a hint or a takeback makes the game casual (unrated).
 - **Puzzle rating**: each puzzle has a rating. Solving it cleanly counts as a win. A mistake, a hint or showing the solution counts as a loss.
-- **Skins** unlock when your **peak** rating, online or vs bots, reaches a milestone: 900, 1000, 1100, 1200, 1400, 1600, 1800, 2000, 2200, 2400 and 2600.
+- **Skins** unlock when your **peak** rating, online or vs bots, reaches a milestone: 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1400, 1600, 1800, 2000, 2200, 2400 and 2600.
+- **Puzzle skins** unlock by puzzles solved: 10, 25, 50, 100, 250 and 500.
 
 > Note: bot and puzzle results are calculated in the browser so they keep working offline. That means a determined user could fake them. The online rating is always calculated on the server.
 

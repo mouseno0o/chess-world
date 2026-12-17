@@ -16,3 +16,21 @@ const g = new Chess();
 for (const m of ['e4','e5','Nf3','Nc6','Bc4','Nf6','Ng5','d5','exd5','Nxd5','Nxf7','Kxf7','Qf3+','Ke6','Nc3']) if (!g.move(m)) console.log('bad', m);
 console.log(g.pgn({Result:'*'}));
 const m = new Chess(); ['f3','e5','g4','Qh4#'].forEach(x=>m.move(x)); console.log(m.outcome());
+
+// move coach: rate a move the way the game view does (engine before vs after the move)
+const AI = require('../public/js/ai.js');
+function rate(fen, san) {
+  const eng = new AI.Engine(), opts = { depth: 10, timeMs: 1500, analysis: true };
+  const before = new Chess(fen), mv = new Chess(fen).move(san);
+  const best = eng.search(before, opts);
+  const after = new Chess(fen); after.move(san);
+  const score = best.move === mv.uci ? best.score : -eng.search(after, opts).score;
+  return AI.classifyMove(best.score, score, best.move, mv, after.fen());
+}
+const coach = [
+  ['5r1k/6pp/7N/3Q4/8/8/6PP/6K1 w - - 0 1', 'Qg8+', 'brilliant'],                                    // smothered-mate queen sac
+  ['r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3', 'Nf6', 'blunder'],             // allows Qxf7#
+  ['r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3', 'g6', 'best|excellent|good'],
+];
+for (const [fen, san, want] of coach) { const got = rate(fen, san), pass = want.split('|').includes(got); if (!pass) ok = false; console.log(pass ? 'coach OK' : 'coach FAIL', san, got, '(want ' + want + ')'); }
+if (!ok) process.exit(1);

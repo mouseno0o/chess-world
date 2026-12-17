@@ -367,5 +367,29 @@
     return { pos, hashes };
   }
 
-  return { Engine, BOTS, evaluate, hash, setup, MATE };
+  // ---------------------------------------------------------------- move quality (brilliant … blunder)
+  const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  const winPct = s => { const cp = Math.abs(s) > MATE - 1000 ? Math.sign(s) * 2000 : s; return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1); };
+  /** Material the opponent can grab right after `mv`, minus what `mv` captured: >= 2 means the mover gave something up. */
+  function sacrificed(fenAfter, mv) {
+    const c = new Core.Chess(fenAfter);
+    const mover = mv.color === 'w' ? 0 : 1;
+    let gain = 0;
+    for (const m of c.moves({ verbose: true })) {
+      if (!m.captured || m.captured === 'p') continue;
+      const defended = c._attacked(Core.parseSq(m.to), mover);
+      gain = Math.max(gain, PVAL[m.captured] - (defended ? PVAL[m.piece] : 0));
+    }
+    return gain - (mv.captured ? PVAL[mv.captured] : 0) >= 2;
+  }
+  function classifyMove(bestScore, afterScore, bestUci, mv, fenAfter) {
+    const uci = mv.from + mv.to + (mv.promotion || '');
+    if (mv.san.includes('#')) return 'best';
+    const drop = winPct(bestScore) - winPct(afterScore);
+    const kind = (uci === bestUci || drop < 1) ? 'best' : drop < 2.5 ? 'excellent' : drop < 5 ? 'good' : drop < 10 ? 'inaccuracy' : drop < 15 ? 'mistake' : 'blunder';
+    if ((kind === 'best' || kind === 'excellent') && mv.piece !== 'p' && afterScore > -60 && (bestScore < 700 || afterScore > MATE - 1000) && sacrificed(fenAfter, mv)) return 'brilliant';
+    return kind;
+  }
+
+  return { Engine, BOTS, evaluate, hash, setup, MATE, classifyMove, winPct };
 });

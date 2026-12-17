@@ -15,11 +15,12 @@ import crypto from 'node:crypto';
 import chessPkg from '../../public/js/chess.js';
 
 const { Chess } = chessPkg;
-const START_RATING = 800;
+const START_RATING = 100;
 const TIME_CONTROLS = { '1+0': [1, 0], '2+1': [2, 1], '3+0': [3, 0], '3+2': [3, 2], '5+0': [5, 0], '5+3': [5, 3], '10+0': [10, 0], '10+5': [10, 5], '15+10': [15, 10], '30+0': [30, 0] };
 const QUICK_CHAT = ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 'Thanks!', 'Good game!', 'Well played!', 'Rematch?'];
 const USERNAME_RE = /^[A-Za-z0-9_-]{3,20}$/;
 const SESSION_DAYS = 60;
+const INVITE_TTL = 600e3;
 
 // ---------------------------------------------------------------- helpers
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -117,6 +118,32 @@ export function createApi(store, options = {}) {
     throw new HttpError(503, 'The server is busy, please try again');
   }
   const read = async key => { const r = await store.get(key); return r ? r.data : null; };
+
+  // ---- challenges & friends
+  async function makeChallenge(sess, b) {
+    const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+    const c = { creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() };
+    for (let i = 0; i < 20; i++) {
+      const code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+      if (code.length < 5) continue;
+      c.code = code;
+      if (await store.set('challenges/' + code, c, { onlyIfNew: true })) return c;
+    }
+    throw new HttpError(503, 'Could not create a challenge, please try again');
+  }
+  /** Gives the user a unique 9-digit friend code (index at codes/<code>) the first time it is needed. */
+  async function ensureFriendCode(user) {
+    if (user.friendCode) return user;
+    let code = null;
+    for (let i = 0; i < 20 && !code; i++) {
+      const c = String(crypto.randomInt(100000000, 1000000000));
+      if (await store.set('codes/' + c, { key: user.key }, { onlyIfNew: true })) code = c;
+    }
+    if (!code) throw new HttpError(503, 'The server is busy, please try again');
+    const u = await update('users/' + user.key, u => { if (!u || u.friendCode) return undefined; u.friendCode = code; return u; });
+    if (u.friendCode !== code) await store.del('codes/' + code);
+    return u;
+  }
 
   // ---- identities
   async function sessionFrom(req, url) {
@@ -492,17 +519,63 @@ export function createApi(store, options = {}) {
       await update('seeks', s => { const list = (s && s.list) || []; const next = list.filter(e => e.id !== sess.id); return next.length === list.length ? undefined : { list: next }; });
       return respond(200, { ok: true });
     }
-    if (p === '/api/challenge' && m === 'POST') {
-      const b = await body(req);
-      const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
-      const c = { creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() };
-      for (let i = 0; i < 20; i++) {
-        const code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
-        if (code.length < 5) continue;
-        c.code = code;
-        if (await store.set('challenges/' + code, c, { onlyIfNew: true })) return respond(200, { code });
+    if (p === '/api/challenge' && m === 'POST') return respond(200, { code: (await makeChallenge(sess, await body(req))).code });
+
+    if (p === '/api/friends' || p.startsWith('/api/friends/')) {
+      if (!sess.user) throw new HttpError(403, 'Create an account to add friends');
+      const meKey = sess.user.key;
+      const liveInvites = u => (u.invites || []).filter(i => Date.now() - i.at < INVITE_TTL);
+      const friendView = async u => ({ username: u.username, ratings: u.ratings, online: await present('u-' + u.key) });
+      if (p === '/api/friends' && m === 'GET') {
+        await beat(sess.id);
+        const me = await ensureFriendCode(sess.user);
+        const friends = (await Promise.all((me.friends || []).map(k => read('users/' + k)))).filter(Boolean);
+        return respond(200, { code: me.friendCode, friends: await Promise.all(friends.map(friendView)), invites: liveInvites(me) });
       }
-      throw new HttpError(503, 'Could not create a challenge, please try again');
+      if (m !== 'POST') throw new HttpError(404, 'Not found');
+      const b = await body(req);
+      if (p === '/api/friends/add') {
+        const code = String(b.code || '').replace(/\D/g, '');
+        if (!/^\d{9}$/.test(code)) throw new HttpError(400, 'Friend codes are 9 digits');
+        if (await limited(ip, 'friend', 30)) throw new HttpError(429, 'Too many attempts, try again later');
+        const ref = await read('codes/' + code);
+        const other = ref && await read('users/' + ref.key);
+        if (!other) throw new HttpError(404, 'No player has that friend code');
+        if (other.key === meKey) throw new HttpError(400, 'That is your own friend code');
+        if ((sess.user.friends || []).includes(other.key)) throw new HttpError(409, 'You are already friends');
+        await update('users/' + meKey, u => {
+          if (!u) return undefined;
+          u.friends = u.friends || [];
+          if (u.friends.length >= 200) throw new HttpError(400, 'Friend list is full');
+          if (!u.friends.includes(other.key)) u.friends.push(other.key);
+          return u;
+        });
+        await update('users/' + other.key, u => { if (!u) return undefined; u.friends = u.friends || []; if (u.friends.includes(meKey)) return undefined; u.friends.push(meKey); return u; });
+        return respond(200, { friend: await friendView(other) });
+      }
+      const otherKey = String(b.username || '').toLowerCase();
+      if (p === '/api/friends/remove') {
+        if (USERNAME_RE.test(otherKey)) {
+          await update('users/' + meKey, u => { if (!u) return undefined; u.friends = (u.friends || []).filter(k => k !== otherKey); return u; });
+          await update('users/' + otherKey, u => { if (!u) return undefined; u.friends = (u.friends || []).filter(k => k !== meKey); return u; });
+        }
+        return respond(200, { ok: true });
+      }
+      if (p === '/api/friends/invite') {
+        if (!(sess.user.friends || []).includes(otherKey)) throw new HttpError(404, 'Not on your friend list');
+        const c = await makeChallenge(sess, b);
+        await update('users/' + otherKey, u => {
+          if (!u) return undefined;
+          u.invites = liveInvites(u).filter(i => i.from !== sess.user.username).concat({ from: sess.user.username, code: c.code, tc: c.tc, rated: c.rated, at: Date.now() }).slice(-10);
+          return u;
+        });
+        return respond(200, { code: c.code });
+      }
+      if (p === '/api/friends/dismiss') {
+        await update('users/' + meKey, u => { if (!u) return undefined; u.invites = liveInvites(u).filter(i => i.code !== String(b.code || '')); return u; });
+        return respond(200, { ok: true });
+      }
+      throw new HttpError(404, 'Not found');
     }
     const cm = /^\/api\/challenge\/([A-Za-z0-9]{1,12})(\/(accept|cancel))?$/.exec(p);
     if (cm) {

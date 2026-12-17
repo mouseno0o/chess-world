@@ -367,3 +367,39 @@ label.field > span { display: block; font-size: .85rem; color: var(--muted); mar
   .topbar .conn-text { display: none; }
   .topbar-right { gap: 10px; }
 }
+
+/* ---------- friends ---------- */
+.friend-code { font-size: 2rem; font-weight: 800; letter-spacing: .12em; margin: 6px 0 12px; font-variant-numeric: tabular-nums; color: var(--gold, #e0b84a); }
+.friend-list { display: grid; gap: 10px; }
+.friend-row, .invite-card { display: flex; align-items: center; gap: 12px; }
+.friend-avatar { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; background: var(--panel-2, #2a2e36); position: relative; flex: none; }
+.friend-avatar.on::after { content: ''; position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #4caf7d; border: 2px solid var(--panel, #1e2128); }
+.friend-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.invite-card { border-left: 3px solid var(--accent, #4caf7d); animation: pop-in .35s ease; }
+.empty-state { text-align: center; padding: 28px 18px; }
+.big-emoji { font-size: 2.6rem; margin-bottom: 6px; }
+@keyframes pop-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- move coach ---------- */
+.cwb-badge-wrap { position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; pointer-events: none; z-index: 6; }
+.cwb-badge { position: absolute; top: -9%; right: -9%; min-width: 42%; height: 42%; padding: 0 3%; border-radius: 999px; display: grid; place-items: center; font: 800 clamp(9px, 1.6vw, 15px)/1 system-ui, sans-serif; color: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .45); border: 2px solid rgba(255, 255, 255, .9); animation: badge-pop .35s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes badge-pop { from { transform: scale(0); } to { transform: scale(1); } }
+.ck-brilliant { --ck: #1bada6; } .ck-best { --ck: #81b64c; } .ck-excellent { --ck: #6ea33f; } .ck-good { --ck: #8aa38c; }
+.ck-inaccuracy { --ck: #e6b422; } .ck-mistake { --ck: #e58f2a; } .ck-blunder { --ck: #d9413a; }
+.cwb-badge { background: var(--ck); }
+.coach-line { display: flex; gap: 10px; align-items: center; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--ck) 18%, transparent); border-left: 3px solid var(--ck); animation: pop-in .3s ease; }
+.coach-line.hidden { display: none; }
+.coach-sym { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; background: var(--ck); }
+.coach-line b { color: var(--ck); }
+.mv .mq { margin-left: 3px; font-weight: 800; font-size: .8em; color: var(--ck); }
+
+/* ---------- game summary ---------- */
+.coach-summary { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--panel-2); }
+.sum-acc { text-align: center; min-width: 90px; }
+.sum-counts { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.sum-chip { font-size: .8rem; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ck) 20%, transparent); }
+.sum-chip b { color: var(--ck); }
+.confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1000; }
+.confetti i { position: absolute; top: -12px; width: 8px; height: 14px; border-radius: 2px; animation: confetti-fall linear forwards; }
+@keyframes confetti-fall { to { top: 105%; transform: rotate(720deg) translateX(40px); opacity: .9; } }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

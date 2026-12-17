@@ -27,8 +27,9 @@
     const peak = CW.skins.peak();
     const next = CW.skins.next();
     const card = h('div', { class: 'card' });
-    if (!next) { card.appendChild(h('div', null, '👑 ', h('b', null, 'Every skin unlocked!'), ' You are a legend.')); return card; }
-    const prev = [...Pieces.SKINS].reverse().find(s => s.unlock <= peak) || Pieces.SKINS[0];
+    if (!next) card.appendChild(h('div', null, '👑 ', h('b', null, 'Every rating skin unlocked!'), ' You are a legend.'));
+    else {
+    const prev = [...Pieces.SKINS].reverse().find(s => !s.puzzles && s.unlock <= peak) || Pieces.SKINS[0];
     const pct = Math.max(2, Math.min(100, (peak - prev.unlock) / (next.unlock - prev.unlock) * 100));
     card.appendChild(h('div', { class: 'row' },
       h('div', { class: 'row', style: { gap: '0' } }, ['k', 'q'].map(t => h('img', { src: Pieces.pieceUrl(next.id, 'w', t), width: 40, height: 40, alt: '', style: { filter: 'grayscale(.6)' } }))),
@@ -36,6 +37,17 @@
         h('div', { class: 'progress gold', style: { marginTop: '6px' } }, h('i', { style: { width: pct + '%' } })),
         h('div', { class: 'muted small', style: { marginTop: '4px' } }, `Peak rating ${peak} · ${next.unlock - peak} to go`)),
       h('a', { class: 'btn btn-sm', href: '#/skins' }, 'Skins')));
+    }
+    const np = CW.skins.nextPuzzle();
+    if (np) {
+      const solved = CW.skins.solved();
+      card.appendChild(h('div', { class: 'row', style: { marginTop: '12px' } },
+        h('div', { class: 'row', style: { gap: '0' } }, ['k', 'q'].map(t => h('img', { src: Pieces.pieceUrl(np.id, 'w', t), width: 40, height: 40, alt: '', style: { filter: 'grayscale(.6)' } }))),
+        h('div', { style: { flex: 1 } }, h('div', null, 'Next puzzle skin: ', h('b', null, np.name), h('span', { class: 'muted small' }, ` — solve ${np.puzzles}`)),
+          h('div', { class: 'progress', style: { marginTop: '6px' } }, h('i', { style: { width: Math.max(2, solved / np.puzzles * 100) + '%' } })),
+          h('div', { class: 'muted small', style: { marginTop: '4px' } }, `${solved} solved · ${np.puzzles - solved} to go`)),
+        h('a', { class: 'btn btn-sm', href: '#/puzzles' }, 'Puzzles')));
+    }
     return card;
   }
 
@@ -181,13 +193,13 @@
     };
   });
 
-  function challengeModal(tc0, rated0) {
+  function challengeModal(tc0, rated0, friend) {
     let tc = tc0, color = 'random', rated = rated0;
     const body = h('div');
     let m;
     function render() {
       body.innerHTML = '';
-      body.appendChild(h('p', { class: 'muted' }, 'Create a private game and send the link to a friend.'));
+      body.appendChild(h('p', { class: 'muted' }, friend ? `${friend} gets your challenge on their Friends page.` : 'Create a private game and send the link to a friend.'));
       const g = h('div', { class: 'tc-grid' });
       TCS.forEach(([t, k]) => g.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; render(); } }, t, h('small', null, k))));
       body.appendChild(g);
@@ -202,17 +214,18 @@
     }
     render();
     m = CW.modal({
-      title: 'Challenge a friend', body,
+      title: friend ? `Challenge ${friend}` : 'Challenge a friend', body,
       actions: [{ label: 'Cancel' }, {
-        label: 'Create link', cls: 'btn-primary', onClick: () => {
-          CW.online.ensure().then(() => CW.online.req('/api/challenge', { tc, color, rated })).then(d => CW.go('#/join/' + d.code)).catch(e => CW.toast(e.message, 'bad'));
+        label: friend ? 'Send challenge' : 'Create link', cls: 'btn-primary', onClick: () => {
+          CW.online.ensure().then(() => friend ? CW.api.req('/api/friends/invite', { body: { username: friend, tc, color, rated } }) : CW.online.req('/api/challenge', { tc, color, rated }))
+            .then(d => { if (friend) CW.toast(`Challenge sent to ${friend}`, 'good'); CW.go('#/join/' + d.code); }).catch(e => CW.toast(e.message, 'bad'));
         },
       }],
     });
   }
 
   // ------------------------------------------------------------ JOIN / WAIT FOR CHALLENGE
-  CW.route('join', (view, parts) => {
+  CW.route('join', (view, parts, q) => {
     const code = (parts[0] || '').toUpperCase();
     const card = h('div', { class: 'card', style: { maxWidth: '520px', margin: '0 auto' } }, h('div', { class: 'searching' }, h('div', { class: 'spinner' }), 'Loading challenge…'));
     view.appendChild(card);
@@ -238,9 +251,11 @@
           card.appendChild(h('p', null, h('b', null, c.creator), ` wants to play a ${c.rated ? 'rated' : 'casual'} ${c.tc} game.`));
           if (c.rated && store.isGuest()) card.appendChild(h('div', { class: 'banner gold' }, 'This is a rated challenge — sign in to accept it as rated, otherwise it will be played casual.'));
           card.appendChild(h('div', { style: { height: '10px' } }));
-          card.appendChild(h('div', { class: 'btn-row' }, btn('Decline', '', () => CW.go('#/')), btn('Accept', 'btn-primary', async () => {
+          const accept = async () => {
             try { const d = await CW.online.req('/api/challenge/' + c.code + '/accept', {}); CW.go('#/online/' + d.game.id); } catch (e) { CW.toast(e.message, 'bad'); }
-          })));
+          };
+          card.appendChild(h('div', { class: 'btn-row' }, btn('Decline', '', () => CW.go('#/')), btn('Accept', 'btn-primary', accept)));
+          if (q.accept === '1') accept(); // already accepted on the Friends page
         }
       } catch (e) {
         if (!alive) return;
@@ -365,13 +380,72 @@
     renderTabs(); load();
   });
 
+  // ------------------------------------------------------------ FRIENDS
+  CW.route('friends', view => {
+    let data = null, err = null, timer = null, alive = true;
+    const input = h('input', { type: 'text', inputmode: 'numeric', style: { flex: 1, minWidth: 0, letterSpacing: '.08em' }, maxlength: '11', placeholder: '123 456 789', 'aria-label': 'Friend code' });
+    input.addEventListener('input', () => { const d = input.value.replace(/\D/g, '').slice(0, 9); input.value = d.replace(/(\d{3})(?=\d)/g, '$1 '); });
+    const fmt = c => c.replace(/(\d{3})(?=\d)/g, '$1 ');
+    async function add() {
+      const code = input.value.replace(/\D/g, '');
+      if (code.length !== 9) return CW.toast('Friend codes are 9 digits', 'bad');
+      try { const d = await CW.api.req('/api/friends/add', { body: { code } }); CW.toast(`You and ${d.friend.username} are now friends!`, 'good'); CW.sound.play('good'); input.value = ''; load(); } catch (e) { CW.toast(e.message, 'bad'); }
+    }
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+    async function load() {
+      try { data = await CW.api.req('/api/friends'); err = null; } catch (e) { err = e.message; }
+      if (alive) render();
+    }
+    function render() {
+      view.innerHTML = '';
+      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '👥 Friends'), h('p', { class: 'muted' }, 'Share your 9-digit code. When someone adds it, you both become friends.'))));
+      if (store.isGuest()) {
+        view.appendChild(h('div', { class: 'card empty-state' }, h('div', { class: 'big-emoji' }, '👥'), h('h3', null, 'Friends need an account'), h('p', { class: 'muted' }, 'Create a free account to get your friend code and challenge friends directly.'),
+          h('div', { class: 'btn-row', style: { justifyContent: 'center' } }, btn('Create account', 'btn-primary', () => CW.authModal('register')), btn('Sign in', '', () => CW.authModal('login')))));
+        return;
+      }
+      if (err && !data) { view.appendChild(h('div', { class: 'banner gold' }, err)); return; }
+      if (!data) { view.appendChild(h('div', { class: 'card' }, h('div', { class: 'searching' }, h('div', { class: 'spinner' }), 'Loading friends…'))); return; }
+      view.appendChild(h('div', { class: 'grid grid-2' },
+        h('div', { class: 'card friend-code-card' }, h('div', { class: 'muted small' }, 'Your friend code'), h('div', { class: 'friend-code' }, fmt(data.code)),
+          h('div', { class: 'btn-row' }, btn('📋 Copy', 'btn-sm', () => { navigator.clipboard && navigator.clipboard.writeText(data.code).then(() => CW.toast('Code copied', 'good'), () => CW.toast(data.code)); }),
+            btn('📤 Share', 'btn-sm', () => CW.share(location.origin + location.pathname + '#/friends', `Add me on Chess World! My friend code is ${fmt(data.code)}`)))),
+        h('div', { class: 'card' }, h('div', { class: 'muted small' }, 'Add a friend'), h('div', { class: 'row', style: { marginTop: '8px' } }, input, btn('Add', 'btn-primary', add)))));
+      if (data.invites.length) {
+        view.appendChild(h('h2', { class: 'section-title' }, '⚔️ Challenges for you'));
+        data.invites.slice().reverse().forEach(i => view.appendChild(h('div', { class: 'card invite-card row' },
+          h('div', { style: { flex: 1 } }, h('b', null, i.from), ' challenged you', h('div', { class: 'muted small' }, `${i.tc} · ${i.rated ? 'Rated' : 'Casual'}`)),
+          btn('Decline', 'btn-sm', async () => { try { await CW.api.req('/api/friends/dismiss', { body: { code: i.code } }); } catch (e) { /* ignore */ } load(); }),
+          btn('Accept', 'btn-sm btn-primary', () => { CW.api.req('/api/friends/dismiss', { body: { code: i.code } }).catch(() => {}); CW.go('#/join/' + i.code + '?accept=1'); }))));
+      }
+      view.appendChild(h('h2', { class: 'section-title' }, `Your friends (${data.friends.length})`));
+      if (!data.friends.length) { view.appendChild(h('div', { class: 'card empty-state' }, h('div', { class: 'big-emoji' }, '🤝'), h('p', { class: 'muted' }, 'No friends yet. Share your code or type a friend\'s code above.'))); return; }
+      const list = h('div', { class: 'friend-list' });
+      data.friends.slice().sort((a, b) => (b.online - a.online) || a.username.localeCompare(b.username)).forEach(f => list.appendChild(h('div', { class: 'card friend-row' },
+        h('div', { class: 'friend-avatar' + (f.online ? ' on' : '') }, f.username[0].toUpperCase()),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'friend-name' }, f.username),
+          h('div', { class: 'muted small' }, (f.online ? '🟢 Online · ' : '') + `🌐 ${f.ratings.online} · 🤖 ${f.ratings.bots} · 🧩 ${f.ratings.puzzles}`)),
+        btn('⚔️ Challenge', 'btn-sm btn-primary', () => challengeModal('10+0', true, f.username)),
+        h('button', { class: 'x-btn', title: 'Remove friend', 'aria-label': 'Remove ' + f.username, onclick: async () => {
+          if (!(await CW.confirm('Remove friend?', `Remove ${f.username} from your friends? You can add them again with their code.`, 'Remove', 'btn-danger'))) return;
+          try { await CW.api.req('/api/friends/remove', { body: { username: f.username } }); load(); } catch (e) { CW.toast(e.message, 'bad'); }
+        } }, '×'))));
+      view.appendChild(list);
+    }
+    render();
+    if (!store.isGuest()) { load(); timer = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 8000); }
+    const re = () => { if (!store.isGuest()) load(); else render(); };
+    document.addEventListener('cw:auth', re);
+    return () => { alive = false; clearInterval(timer); document.removeEventListener('cw:auth', re); };
+  });
+
   // ------------------------------------------------------------ SKINS
   CW.route('skins', view => {
     function render() {
       view.innerHTML = '';
       const s = store.settings();
       const peak = CW.skins.peak();
-      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎨 Piece Skins'), h('p', { class: 'muted' }, 'Unlock new skins by reaching rating milestones (your peak rating online or vs bots).')),
+      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎨 Piece Skins'), h('p', { class: 'muted' }, 'Unlock skins by reaching rating milestones (your peak online or vs bots) and by solving puzzles.')),
         h('div', { class: 'rchip', style: { background: 'var(--panel)' } }, h('div', { class: 'rl' }, 'Peak rating'), h('div', { class: 'rv gold' }, String(peak)))));
       view.appendChild(nextSkinCard());
       const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
@@ -381,10 +455,10 @@
         const th = Pieces.BOARDS.find(b => b.id === s.board) || Pieces.BOARDS[0];
         [['w', 'k'], ['b', 'q'], ['w', 'n'], ['b', 'n'], ['w', 'q'], ['b', 'k']].forEach(([c, t], i) => prev.appendChild(h('div', { style: { backgroundImage: `url("${Pieces.pieceUrl(sk.id, c, t)}")`, backgroundColor: ((i + Math.floor(i / 3)) % 2) ? th.dark : th.light } })));
         grid.appendChild(h('div', { class: 'skin-card' + (s.skin === sk.id ? ' on' : '') + (un ? '' : ' locked') }, prev, un ? null : h('div', { class: 'lock' }, '🔒'),
-          h('div', { class: 'row' }, h('b', null, sk.name), h('span', { class: 'spacer' }), sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free')),
+          h('div', { class: 'row' }, h('b', null, sk.name), h('span', { class: 'spacer' }), sk.puzzles ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + '🧩 ' + sk.puzzles) : sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free')),
           h('div', { class: 'muted small' }, sk.desc),
           un ? btn(s.skin === sk.id ? 'Equipped' : 'Equip', 'btn-sm ' + (s.skin === sk.id ? '' : 'btn-primary'), () => { store.setSetting('skin', sk.id); CW.sound.play('good'); render(); })
-            : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, peak / sk.unlock * 100) + '%' } }))));
+            : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, sk.puzzles ? CW.skins.solved() / sk.puzzles * 100 : peak / sk.unlock * 100) + '%' } }))));
       });
       view.appendChild(grid);
       view.appendChild(h('h2', { class: 'section-title' }, 'Board themes'));
@@ -445,7 +519,7 @@
       view.appendChild(h('h2', { class: 'section-title' }, 'Settings'));
       const s = store.settings();
       const set = h('div', { class: 'card' });
-      [['sound', '🔊 Sound effects'], ['showDests', '• Show legal moves'], ['coords', '🔤 Board coordinates'], ['autoQueen', '♕ Always promote to queen'], ['animation', '✨ Piece animations']].forEach(([k, l]) => {
+      [['sound', '🔊 Sound effects'], ['showDests', '• Show legal moves'], ['coords', '🔤 Board coordinates'], ['autoQueen', '♕ Always promote to queen'], ['animation', '✨ Piece animations'], ['coach', '💡 Move feedback (brilliant, blunder…)']].forEach(([k, l]) => {
         const i = h('input', { type: 'checkbox' }); i.checked = !!s[k];
         i.addEventListener('change', () => { store.setSetting(k, i.checked); if (k === 'sound' && i.checked) CW.sound.play('good'); });
         set.appendChild(h('label', { class: 'switch' }, h('span', null, l), i));

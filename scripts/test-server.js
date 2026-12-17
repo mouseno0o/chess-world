@@ -59,6 +59,7 @@ function stream(token) {
   const bad = await api('/api/login', { username: 'Alice', password: 'nope' }); ok(bad.status === 401, 'wrong password rejected');
   const a2 = await api('/api/login', { username: 'ALICE', password: 'secret1' }); ok(!!a2.token, 'login case-insensitive');
   const b = await api('/api/register', { username: 'Bob', password: 'secret2' }); ok(!!b.token, 'register Bob');
+  ok(b.user.ratings.online === 100 && b.user.ratings.puzzles === 100, 'new players start at 100');
   const prog = await api('/api/progress', { ratings: { puzzles: 1234 }, puzzlesSolved: 7, progress: { lessons: { 'basics/rook': 1 } } }, a.token);
   ok(prog.user.ratings.puzzles === 1234 && prog.user.progress.lessons['basics/rook'], 'progress sync');
   const lbp = await api('/api/leaderboard?type=puzzles'); ok(lbp.entries[0].username === 'Alice', 'puzzle leaderboard');
@@ -81,7 +82,7 @@ function stream(token) {
   await sleep(200);
   const fin = (await api('/api/game/' + g.id, null, a.token)).game;
   ok(fin.status === 'ended' && fin.result === '1-0' && fin.reason === 'checkmate', 'checkmate detected server-side');
-  ok(fin.ratingChange && fin.ratingChange.w > 0 && fin.ratingChange.b < 0, `Elo updated (${fin.ratingChange.w}/${fin.ratingChange.b})`);
+  ok(fin.ratingChange && fin.ratingChange.w > 0 && fin.ratingChange.b === 0, `Elo updated (${fin.ratingChange.w}/${fin.ratingChange.b})`);
   const lbo = await api('/api/leaderboard?type=online'); ok(lbo.entries.length === 2 && lbo.entries[0].username === g.white.name, 'online leaderboard ordered');
   // rematch
   await api(`/api/game/${g.id}/rematch`, {}, a.token);
@@ -97,6 +98,22 @@ function stream(token) {
   await api(`/api/game/${rg.id}/draw`, { action: 'offer' }, rt.w);
   await api(`/api/game/${rg.id}/draw`, { action: 'accept' }, rt.b);
   const dr = (await api('/api/game/' + rg.id, null, a.token)).game; ok(dr.result === '1/2-1/2' && dr.reason === 'agreement', 'draw by agreement');
+
+  // friends via 9-digit code
+  const fa = await api('/api/friends', null, a.token), fb = await api('/api/friends', null, b.token);
+  ok(/^\d{9}$/.test(fa.code) && /^\d{9}$/.test(fb.code) && fa.code !== fb.code, 'unique 9-digit friend codes');
+  ok((await api('/api/friends', null, a.token)).code === fa.code, 'friend code is stable');
+  ok((await api('/api/friends/add', { code: '12345' }, a.token)).status === 400, 'short friend code rejected');
+  ok((await api('/api/friends/add', { code: fa.code }, a.token)).status === 400, 'own friend code rejected');
+  const add = await api('/api/friends/add', { code: fb.code.replace(/(\d{3})/g, '$1 ') }, a.token); ok(add.friend && add.friend.username === 'Bob', 'add friend by code (spaces ok)');
+  ok((await api('/api/friends/add', { code: fb.code }, a.token)).status === 409, 'duplicate friend rejected');
+  ok((await api('/api/friends', null, b.token)).friends.some(f => f.username === 'Alice'), 'friendship is mutual');
+  const inv = await api('/api/friends/invite', { username: 'Bob', tc: '5+0' }, a.token); ok(!!inv.code, 'challenge a friend');
+  const bInv = (await api('/api/friends', null, b.token)).invites; ok(bInv.length === 1 && bInv[0].from === 'Alice' && bInv[0].code === inv.code, 'friend sees the challenge');
+  await api('/api/friends/dismiss', { code: inv.code }, b.token); ok(!(await api('/api/friends', null, b.token)).invites.length, 'challenge dismissed');
+  await api('/api/challenge/' + inv.code + '/cancel', {}, a.token);
+  const gf = await api('/api/guest', {}); ok((await api('/api/friends', null, gf.token)).status === 403, 'guests cannot use friends');
+  await api('/api/friends/remove', { username: 'Bob' }, a.token); ok(!(await api('/api/friends', null, b.token)).friends.length, 'remove friend (both sides)');
 
   // guests + challenge link
   const ga = await api('/api/guest', {}), gb = await api('/api/guest', {});

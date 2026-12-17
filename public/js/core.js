@@ -147,8 +147,8 @@
   };
 
   // ------------------------------------------------------------ profile store
-  const START = 800;
-  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false };
+  const START = 100;
+  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true };
   function defaultProfile(username) {
     return {
       v: 1, username: username || null,
@@ -191,7 +191,7 @@
     setSetting(k, v) { this.update(p => { p.progress.settings[k] = v; }); },
     /** mutate the profile, persist, and sync to server if signed in */
     update(fn) {
-      const before = CW.skins ? CW.skins.peak() : 0;
+      const before = CW.skins ? CW.skins.unlockedIds() : [];
       fn(this.profile);
       if (this.session) this.profile.dirty = true;
       this.save();
@@ -348,12 +348,15 @@
   // ------------------------------------------------------------ skins & unlocks
   CW.skins = {
     peak() { const p = store.profile; return p ? Math.max(p.peaks.bots || 0, p.peaks.online || 0) : 0; },
-    unlocked(skin) { return skin.unlock <= this.peak(); },
-    next() { return Pieces.SKINS.find(s => s.unlock > this.peak()) || null; },
-    checkUnlocks(before) {
-      const now = this.peak();
-      const fresh = Pieces.SKINS.filter(s => s.unlock > before && s.unlock <= now);
+    solved() { return store.profile ? store.profile.puzzlesSolved || 0 : 0; },
+    unlocked(skin) { return skin.puzzles ? this.solved() >= skin.puzzles : skin.unlock <= this.peak(); },
+    unlockedIds() { return Pieces.SKINS.filter(s => this.unlocked(s)).map(s => s.id); },
+    next() { return Pieces.SKINS.find(s => !s.puzzles && s.unlock > this.peak()) || null; },
+    nextPuzzle() { return Pieces.SKINS.find(s => s.puzzles && s.puzzles > this.solved()) || null; },
+    checkUnlocks(beforeIds) {
+      const fresh = Pieces.SKINS.filter(s => !beforeIds.includes(s.id) && this.unlocked(s));
       if (!fresh.length) return;
+      const now = this.peak();
       setTimeout(() => {
         CW.sound.play('unlock');
         const s = fresh[fresh.length - 1];
@@ -361,7 +364,7 @@
           title: '🎉 New skin unlocked!',
           body: h('div', null,
             h('div', { class: 'unlock-art' }, ['k', 'q', 'n'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'w', t), alt: '' })), ['n', 'q', 'k'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'b', t), alt: '' }))),
-            h('p', { style: { textAlign: 'center' } }, 'You reached a peak rating of ', h('b', null, String(now)), ' and unlocked ', h('b', null, fresh.map(x => x.name).join(', ')), '!')),
+            h('p', { style: { textAlign: 'center' } }, s.puzzles ? `You solved ${this.solved()} puzzles` : `You reached a peak rating of ${now}`, ' and unlocked ', h('b', null, fresh.map(x => x.name).join(', ')), '!')),
           actions: [{ label: 'Later' }, { label: 'Use it now', cls: 'btn-primary', onClick: () => { store.setSetting('skin', s.id); CW.toast('Skin equipped: ' + s.name, 'good'); } }],
         });
       }, 900);
@@ -419,6 +422,7 @@
     }
   }
   CW.engine = new EngineClient();
+  CW.coach = new EngineClient(); // separate worker so move ratings never slow the bot down
 
   // ------------------------------------------------------------ router
   CW.routes = {};
@@ -433,6 +437,7 @@
     const query = Object.fromEntries(new URLSearchParams((queryPart || '').replace(/\+/g, '%2B')));
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
     CW.engine.stop();
+    CW.coach.stop();
     const view = CW.$('#view');
     view.innerHTML = '';
     view.className = 'view-' + name;
