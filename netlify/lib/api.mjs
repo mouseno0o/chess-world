@@ -31,6 +31,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const minute = t => Math.floor(t / 60000);
 function expected(a, b) { return 1 / (1 + Math.pow(10, (b - a) / 400)); }
 function kFactor(games, rating) { return games < 30 ? 40 : rating < 2000 ? 20 : 10; }
+// A draw never moves anyone's rating: only wins and losses do.
+function eloNext(r, opp, score, games) { return score === 0.5 ? r : Math.max(100, Math.round(r + kFactor(games, r) * (score - expected(r, opp)))); }
 function totalGames(g) { return g.w + g.l + g.d; }
 class HttpError extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
 
@@ -201,6 +203,30 @@ export function createApi(store, options = {}) {
     for (const k of [m, m - 1]) for (const key of await store.list(`seen/${k}/`)) ids.add(key.split('/')[2]);
     return ids.size;
   }
+  /** Public activity summary: who is queuing for which time control, which games are on, World Conquest tables. */
+  let statsCache = null;
+  async function liveStats() {
+    const now = Date.now();
+    const [online, activeKeys, seeks, lb, roomKeys, cqKeys] = await Promise.all([onlineCount(), store.list('active/'), read('seeks'), read('leaderboard'), store.list('rooms/'), store.list('conquest/')]);
+    const markers = (await Promise.all(activeKeys.slice(-40).map(k => read(k).then(v => v && Object.assign({ id: k.split('/')[1] }, v)).catch(() => null))))
+      .filter(x => x && now - x.at < 3 * 3600e3);
+    const seekList = ((seeks && seeks.list) || []).filter(e => now - e.at < 600e3);
+    const queues = {};
+    for (const tc of Object.keys(TIME_CONTROLS)) queues[tc] = { seeking: 0, playing: 0 };
+    for (const e of seekList) if (queues[e.tc]) queues[e.tc].seeking++;
+    for (const g of markers) if (queues[g.tc]) queues[g.tc].playing += 2;
+    const live = markers.filter(g => g.white && g.black)
+      .sort((a, b) => ((b.white.rating || 0) + (b.black.rating || 0)) - ((a.white.rating || 0) + (a.black.rating || 0))).slice(0, 8)
+      .map(g => ({ id: g.id, tc: g.tc, rated: !!g.rated, white: g.white, black: g.black, since: g.at }));
+    const roomList = (await Promise.all(roomKeys.slice(-30).map(k => read(k).catch(() => null)))).filter(r => r && now - r.at < 3600e3);
+    const cq = (await Promise.all(cqKeys.slice(-30).map(k => read(k).catch(() => null)))).filter(r => r && now - r.at < 3600e3);
+    return {
+      online, playing: markers.length * 2, players: lb ? Object.keys(lb.entries).length : 0, seeking: seekList.length, queues, live,
+      hosted: { waiting: roomList.filter(r => !r.guest).length, playing: roomList.filter(r => r.guest && r.answer).length },
+      conquest: { waiting: cq.filter(r => r.status === 'waiting').length, playing: cq.filter(r => r.status === 'playing').length, players: cq.filter(r => r.status === 'waiting' || r.status === 'playing').reduce((n, r) => n + r.seats.length, 0) },
+      at: now,
+    };
+  }
   async function cleanup() {
     const m = minute(Date.now());
     let budget = 300;
@@ -263,7 +289,9 @@ export function createApi(store, options = {}) {
       result: null, reason: null, drawOffer: null, ratingChange: null, chat: [], rematch: { w: false, b: false },
     };
     await store.set('games/' + g.id, g);
-    await store.set('active/' + g.id, { at: g.created });
+    // the marker carries a public summary so /api/stats can list live games without opening each one
+    const pub = x => ({ name: x.name, rating: x.rating, guest: !!x.guest });
+    await store.set('active/' + g.id, { at: g.created, tc, rated: g.rated, white: pub(white), black: pub(black) });
     await Promise.all([white, black].map(p => store.set('ident/' + p.id, { gameId: g.id })));
     await update('seeks', s => { const list = (s && s.list) || []; const next = list.filter(x => x.id !== white.id && x.id !== black.id); return next.length === list.length ? undefined : { list: next }; });
     return g;
@@ -286,8 +314,8 @@ export function createApi(store, options = {}) {
     const after = { w: null, b: null, sw };
     if (g.rated && uw && ub) {
       const rw = uw.ratings.online, rb = ub.ratings.online;
-      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
-      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+      const nw = eloNext(rw, rb, sw, totalGames(uw.games.online));
+      const nb = eloNext(rb, rw, 1 - sw, totalGames(ub.games.online));
       g.ratingChange = { w: nw - rw, b: nb - rb };
       after.w = { key: uw.key, opp: ub.username, oppRating: rb, score: sw, delta: nw - rw };
       after.b = { key: ub.key, opp: uw.username, oppRating: rw, score: 1 - sw, delta: nb - rb };
@@ -422,8 +450,8 @@ export function createApi(store, options = {}) {
     if (p === '/api/health') return respond(200, { ok: true, name: 'Chess World', version: 1, realtime: 'poll' });
     if (p === '/api/stats') {
       if (Math.random() < 0.1) cleanup().catch(() => {});
-      const [online, active, seeks, lb] = await Promise.all([onlineCount(), store.list('active/'), read('seeks'), read('leaderboard')]);
-      return respond(200, { online, playing: active.length * 2, players: lb ? Object.keys(lb.entries).length : 0, seeking: seeks ? seeks.list.length : 0 });
+      if (statsCache && Date.now() - statsCache.at < 8000) return respond(200, statsCache);
+      return respond(200, statsCache = await liveStats());
     }
 
     if (p === '/api/register' && m === 'POST') {
@@ -706,8 +734,8 @@ export function createApi(store, options = {}) {
       const [uw, ub] = await Promise.all([read('users/' + rec.white), read('users/' + rec.black)]);
       const sw = rec.result === '1-0' ? 1 : rec.result === '0-1' ? 0 : 0.5;
       const rw = uw.ratings.online, rb = ub.ratings.online;
-      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
-      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+      const nw = eloNext(rw, rb, sw, totalGames(uw.games.online));
+      const nb = eloNext(rb, rw, 1 - sw, totalGames(ub.games.online));
       const g = { reason: rec.reason, tc: rec.tc, rated: true, moves: rec.moves, pgn: rec.pgn };
       await applyResults(g, {
         w: { key: uw.key, opp: ub.username, oppRating: rb, score: sw, delta: nw - rw },

@@ -499,6 +499,7 @@
         p.recent = p.recent.slice(0, 25);
       });
       const after = store.profile.ratings.bots;
+      CW.achievements.record({ startFen: gv.startFen, moves: gv.uciMoves(), result, me: color, myRating: before, oppRating: bot.rating });
       renderControls();
       showResult(rt, reason, rated && moves >= 2 ? { before, after } : null, [
         { label: 'Analyze', onClick: () => CW.openAnalysis(gv.startFen, gv.uciMoves(), color) },
@@ -818,7 +819,8 @@
           showResult(rt, s.reason, rc != null && myRating ? { before: myRating, after: myRating + rc } : null, [
             { label: 'Rematch', cls: 'btn-primary', onClick: () => rematch() },
           ], s.you ? gv.coachSummary(s.you, 'Your accuracy') : null);
-          if (store.session && !p2p) setTimeout(() => CW.sync.pull(), 600);
+          if (s.you && s.reason !== 'aborted') CW.achievements.record({ startFen: ChessCore.START_FEN, moves: s.moves, result: s.result, me: s.you, myRating: s.you === 'w' ? s.white.rating : s.black.rating, oppRating: s.you === 'w' ? s.black.rating : s.white.rating });
+          if (store.session && !p2p) setTimeout(() => CW.sync.pull(), 1500);
         }
       }
       if (!p2p && s.nextGameId && s.nextGameId !== id) CW.go('#/online/' + s.nextGameId);

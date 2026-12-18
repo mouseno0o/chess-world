@@ -49,6 +49,8 @@ const token = () => crypto.randomBytes(24).toString('hex');
 
 function expected(a, b) { return 1 / (1 + Math.pow(10, (b - a) / 400)); }
 function kFactor(games, rating) { return games < 30 ? 40 : rating < 2000 ? 20 : 10; }
+// A draw never moves anyone's rating: only wins and losses do.
+function eloNext(r, opp, score, games) { return score === 0.5 ? r : Math.max(100, Math.round(r + kFactor(games, r) * (score - expected(r, opp)))); }
 
 // Bump RATING_EPOCH to reset every player: ratings to START_RATING, peaks and puzzles solved to 0
 // (which relocks every skin), equipped skin back to classic.
@@ -188,6 +190,27 @@ function checkHostedReport(b) {
 const rooms = new Map(); // code -> {code, host, tc, color, at, guest, offer, answer}
 const SDP_MAX = 20000;
 
+/** Public activity summary: who is queuing for which time control, which games are on, World Conquest tables. */
+function liveStats() {
+  const now = Date.now();
+  const active = [...games.values()].filter(g => g.status === 'active');
+  const queues = {};
+  for (const tc of Object.keys(TIME_CONTROLS)) queues[tc] = { seeking: 0, playing: 0 };
+  for (const sk of seeks) if (queues[sk.tc]) queues[sk.tc].seeking++;
+  for (const g of active) if (queues[g.tc]) queues[g.tc].playing += 2;
+  const pub = x => ({ name: x.name, rating: x.rating, guest: !!x.guest });
+  const live = active.sort((a, b) => ((b.white.rating || 0) + (b.black.rating || 0)) - ((a.white.rating || 0) + (a.black.rating || 0))).slice(0, 8)
+    .map(g => ({ id: g.id, tc: g.tc, rated: g.rated, white: pub(g.white), black: pub(g.black), moves: g.moves.length, since: g.created }));
+  const hostedRooms = [...rooms.values()].filter(r => now - r.at < 3600e3);
+  const hosted = { waiting: hostedRooms.filter(r => !r.guest).length, playing: hostedRooms.filter(r => r.guest && r.answer).length };
+  const cq = [...cqRooms.values()].filter(r => now - r.at < 3600e3);
+  const conquest = {
+    waiting: cq.filter(r => r.status === 'waiting').length,
+    playing: cq.filter(r => r.status === 'playing').length,
+    players: cq.filter(r => r.status === 'waiting' || r.status === 'playing').reduce((n, r) => n + r.seats.length, 0),
+  };
+  return { online: onlineCount(), playing: active.length * 2, players: Object.keys(db.users).length, seeking: seeks.length, queues, live, hosted, conquest, at: now };
+}
 function playerInfo(sess, tcKey) {
   return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null };
 }
@@ -263,8 +286,8 @@ function endGame(g, result, reason) {
   if (!aborted) {
     if (g.rated && uw && ub) {
       const rw = uw.ratings.online, rb = ub.ratings.online;
-      const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
-      const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+      const nw = eloNext(rw, rb, sw, totalGames(uw.games.online));
+      const nb = eloNext(rb, rw, 1 - sw, totalGames(ub.games.online));
       g.ratingChange = { w: nw - rw, b: nb - rb };
       recordResult(uw, 'online', ub.username, rb, sw, nw, g);
       recordResult(ub, 'online', uw.username, rw, 1 - sw, nb, g);
@@ -416,7 +439,7 @@ async function api(req, res, url) {
   const sess = sessionFrom(req, url);
 
   if (p === '/api/health') return json(res, 200, { ok: true, name: 'Chess World', version: 1 });
-  if (p === '/api/stats') return json(res, 200, { online: onlineCount(), playing: [...games.values()].filter(g => g.status === 'active').length * 2, players: Object.keys(db.users).length, seeking: seeks.length });
+  if (p === '/api/stats') return json(res, 200, liveStats());
 
   if (p === '/api/register' && m === 'POST') {
     if (limited(req, 'auth', 30, 600e3)) return json(res, 429, { error: 'Too many attempts, try again later' });
@@ -647,8 +670,8 @@ async function api(req, res, url) {
     const uw = db.users[rec.white], ub = db.users[rec.black];
     const sw = rec.result === '1-0' ? 1 : rec.result === '0-1' ? 0 : 0.5;
     const rw = uw.ratings.online, rb = ub.ratings.online;
-    const nw = Math.max(100, Math.round(rw + kFactor(totalGames(uw.games.online), rw) * (sw - expected(rw, rb))));
-    const nb = Math.max(100, Math.round(rb + kFactor(totalGames(ub.games.online), rb) * ((1 - sw) - expected(rb, rw))));
+    const nw = eloNext(rw, rb, sw, totalGames(uw.games.online));
+    const nb = eloNext(rb, rw, 1 - sw, totalGames(ub.games.online));
     const g = { reason: rec.reason, tc: rec.tc, rated: true, moves: rec.moves, pgn: rec.pgn };
     recordResult(uw, 'online', ub.username, rb, sw, nw, g);
     recordResult(ub, 'online', uw.username, rw, 1 - sw, nb, g);

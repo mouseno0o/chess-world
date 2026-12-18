@@ -16,7 +16,7 @@
       if (k === 'class') el.className = v;
       else if (k === 'html') el.innerHTML = v;
       else if (k === 'text') el.textContent = v;
-      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k === 'style' && typeof v === 'object') { for (const p in v) { if (p.startsWith('--')) el.style.setProperty(p, v[p]); else el.style[p] = v[p]; } }
       else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
       else if (k === 'dataset') Object.assign(el.dataset, v);
       else el.setAttribute(k, v === true ? '' : v);
@@ -143,7 +143,7 @@
   CW.elo = {
     expected: (a, b) => 1 / (1 + Math.pow(10, (b - a) / 400)),
     k: (games, rating) => games < 30 ? 40 : rating < 2000 ? 20 : 10,
-    next(rating, opp, score, games) { return Math.max(100, Math.round(rating + this.k(games, rating) * (score - this.expected(rating, opp)))); },
+    next(rating, opp, score, games) { if (score === 0.5) return rating; return Math.max(100, Math.round(rating + this.k(games, rating) * (score - this.expected(rating, opp)))); },
   };
 
   // ------------------------------------------------------------ profile store
@@ -158,7 +158,7 @@
       games: { bots: { w: 0, l: 0, d: 0 }, online: { w: 0, l: 0, d: 0 } },
       history: { bots: [START], puzzles: [START], online: [] },
       puzzlesSolved: 0, recent: [],
-      progress: { lessons: {}, solved: {}, rushBest: 0, coordsBest: 0, drills: {}, botWins: {}, settings: Object.assign({}, DEFAULT_SETTINGS) },
+      progress: { lessons: {}, solved: {}, rushBest: 0, coordsBest: 0, drills: {}, botWins: {}, achievements: {}, settings: Object.assign({}, DEFAULT_SETTINGS) },
       dirty: false,
     };
   }
@@ -172,7 +172,7 @@
     p.history = Object.assign({}, d.history, p.history);
     p.progress = Object.assign(defaultProfile().progress, p.progress || {});
     p.progress.settings = Object.assign({}, DEFAULT_SETTINGS, p.progress.settings || {});
-    for (const k of ['lessons', 'solved', 'drills', 'botWins']) if (!p.progress[k] || typeof p.progress[k] !== 'object') p.progress[k] = {};
+    for (const k of ['lessons', 'solved', 'drills', 'botWins', 'achievements']) if (!p.progress[k] || typeof p.progress[k] !== 'object') p.progress[k] = {};
     if (!Array.isArray(p.recent)) p.recent = [];
     if (stale) {
       // (d is p itself after the merge above, so build the fresh values here)
@@ -249,8 +249,12 @@
         this.realtime = (d && d.realtime) || 'sse'; // 'poll' on serverless hosts such as Netlify
         this.setOnline(!!(d && d.name === 'Chess World'));
       } catch (e) { this.setOnline(false); }
-      if (this.online) this.req('/api/stats').then(s => { this.stats = s; document.dispatchEvent(new CustomEvent('cw:stats')); }).catch(() => {});
+      if (this.online) this.refreshStats();
       return this.online;
+    },
+    /** fetch who is online / queuing / playing (fires cw:stats) */
+    refreshStats() {
+      return this.req('/api/stats').then(s => { this.stats = s; document.dispatchEvent(new CustomEvent('cw:stats')); return s; }).catch(() => null);
     },
     setOnline(v) {
       if (this.online === v) return;
@@ -266,6 +270,8 @@
       username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history, ratingEpoch: u.ratingEpoch,
       puzzlesSolved: u.puzzlesSolved, recent: u.recent, progress: Object.assign({}, prev ? prev.progress : {}, u.progress || {}),
     });
+    // achievements are only ever earned, never lost: keep the union of both sides
+    if (prev && prev.progress && prev.progress.achievements) p.progress.achievements = Object.assign({}, prev.progress.achievements, p.progress.achievements);
     if (!p.history.bots.length) p.history.bots = [p.ratings.bots];
     if (!p.history.puzzles.length) p.history.puzzles = [p.ratings.puzzles];
     return p;
@@ -357,9 +363,12 @@
   CW.skins = {
     peak() { const p = store.profile; return p ? Math.max(p.peaks.bots || 0, p.peaks.online || 0) : 0; },
     solved() { return store.profile ? store.profile.puzzlesSolved || 0 : 0; },
-    unlocked(skin) { return skin.puzzles ? this.solved() >= skin.puzzles : skin.unlock <= this.peak(); },
+    unlocked(skin) {
+      if (skin.achievement) return !!(store.profile && store.profile.progress.achievements[skin.achievement]);
+      return skin.puzzles ? this.solved() >= skin.puzzles : skin.unlock <= this.peak();
+    },
     unlockedIds() { return Pieces.SKINS.filter(s => this.unlocked(s)).map(s => s.id); },
-    next() { return Pieces.SKINS.find(s => !s.puzzles && s.unlock > this.peak()) || null; },
+    next() { return Pieces.SKINS.find(s => !s.puzzles && !s.achievement && s.unlock > this.peak()) || null; },
     nextPuzzle() { return Pieces.SKINS.find(s => s.puzzles && s.puzzles > this.solved()) || null; },
     checkUnlocks(beforeIds) {
       const fresh = Pieces.SKINS.filter(s => !beforeIds.includes(s.id) && this.unlocked(s));
@@ -372,10 +381,76 @@
           title: '🎉 New skin unlocked!',
           body: h('div', null,
             h('div', { class: 'unlock-art' }, ['k', 'q', 'n'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'w', t), alt: '' })), ['n', 'q', 'k'].map(t => h('img', { src: Pieces.pieceUrl(s.id, 'b', t), alt: '' }))),
-            h('p', { style: { textAlign: 'center' } }, s.puzzles ? `You solved ${this.solved()} puzzles` : `You reached a peak rating of ${now}`, ' and unlocked ', h('b', null, fresh.map(x => x.name).join(', ')), '!')),
+            s.achievement
+              ? h('p', { style: { textAlign: 'center' } }, 'Achievement earned: ', h('b', null, fresh.map(x => (CW.achievements.byId[x.achievement] || {}).name || x.name).join(', ')), '. You unlocked the ', h('b', null, fresh.map(x => x.name).join(', ')), ' skin!')
+              : h('p', { style: { textAlign: 'center' } }, s.puzzles ? `You solved ${this.solved()} puzzles` : `You reached a peak rating of ${now}`, ' and unlocked ', h('b', null, fresh.map(x => x.name).join(', ')), '!')),
           actions: [{ label: 'Later' }, { label: 'Use it now', cls: 'btn-primary', onClick: () => { store.setSetting('skin', s.id); CW.toast('Skin equipped: ' + s.name, 'good'); } }],
         });
       }, 900);
+    },
+  };
+
+  // ------------------------------------------------------------ achievements (each unlocks a skin)
+  const ACH = [
+    { id: 'lonekings', icon: '👑', name: 'Lonely Kings', desc: 'Finish a game with only the two kings left on the board.' },
+    { id: 'stalemate', icon: '🗿', name: 'Frozen', desc: 'Play a game that ends in stalemate.' },
+    { id: 'passant', icon: '👻', name: 'In Passing', desc: 'Capture a pawn en passant.' },
+    { id: 'underpromo', icon: '🃏', name: 'Underpromotion', desc: 'Promote a pawn to anything but a queen.' },
+    { id: 'knightmate', icon: '🐴', name: 'Cavalry Charge', desc: 'Give checkmate with a knight.' },
+    { id: 'pawnmate', icon: '✊', name: 'Uprising', desc: 'Give checkmate with a pawn.' },
+    { id: 'quickmate', icon: '⚡', name: 'Lightning Strike', desc: 'Give checkmate within your first 12 moves.' },
+    { id: 'marathon', icon: '🏃', name: 'Marathon', desc: 'Play a game of 80 moves or more.' },
+    { id: 'giantslayer', icon: '🗡️', name: 'Giant Slayer', desc: 'Beat an opponent rated 300+ points above you.' },
+    { id: 'lostqueen', icon: '💪', name: 'Undaunted', desc: 'Win a game after losing your queen.' },
+    { id: 'twoqueens', icon: '👸', name: 'Coronation', desc: 'Have two queens on the board at once.' },
+  ];
+  CW.achievements = {
+    list: ACH,
+    byId: Object.fromEntries(ACH.map(a => [a.id, a])),
+    has(id) { return !!(store.profile && store.profile.progress.achievements[id]); },
+    /** which achievements did `me` earn in this game? g: {startFen, moves (uci), result '1-0'|'0-1'|'1/2-1/2', me 'w'|'b', myRating, oppRating} */
+    evaluate(g) {
+      const got = new Set();
+      if (!g || !g.me || !Array.isArray(g.moves)) return [];
+      let c;
+      try { c = new ChessCore.Chess(g.startFen || ChessCore.START_FEN); } catch (e) { return []; }
+      const queens = () => { let n = 0; for (const row of c.boardArray()) for (const p of row) if (p && p.type === 'q' && p.color === g.me) n++; return n; };
+      let lostQueen = false, last = null, myMoves = 0;
+      for (const uci of g.moves) {
+        let m;
+        try { m = c.move(uci); } catch (e) { m = null; }
+        if (!m) break;
+        last = m;
+        if (m.color === g.me) {
+          myMoves++;
+          if (m.flags.includes('e')) got.add('passant');
+          if (m.promotion && m.promotion !== 'q') got.add('underpromo');
+        } else if (m.captured === 'q') lostQueen = true;
+        if (queens() >= 2) got.add('twoqueens');
+      }
+      const left = c.boardArray().flat().filter(Boolean);
+      if (left.length === 2) got.add('lonekings');
+      if (c.isStalemate()) got.add('stalemate');
+      const won = g.result === (g.me === 'w' ? '1-0' : '0-1');
+      if (won && c.isCheckmate() && last && last.color === g.me) {
+        if (last.piece === 'n') got.add('knightmate');
+        if (last.piece === 'p' && !last.promotion) got.add('pawnmate');
+        if (myMoves <= 12) got.add('quickmate');
+      }
+      if (g.moves.length >= 160) got.add('marathon');
+      if (won && g.myRating && g.oppRating && g.oppRating - g.myRating >= 300) got.add('giantslayer');
+      if (won && lostQueen) got.add('lostqueen');
+      return [...got];
+    },
+    /** evaluate a finished game and store anything new (fires the skin-unlock modal) */
+    record(g) {
+      if (!store.profile) return [];
+      const fresh = this.evaluate(g).filter(id => !this.has(id));
+      if (fresh.length) {
+        store.update(p => { for (const id of fresh) p.progress.achievements[id] = Date.now(); });
+        setTimeout(() => fresh.forEach(id => CW.toast(`${this.byId[id].icon} Achievement: ${this.byId[id].name}`, 'good')), 300);
+      }
+      return fresh;
     },
   };
 

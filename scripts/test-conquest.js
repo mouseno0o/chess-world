@@ -11,7 +11,14 @@ ok(T.every(t => t.adj.length && t.adj.every(u => T[u].adj.includes(t.id))), 'eve
 const seen = new Set([0]), q = [0];
 while (q.length) for (const u of T[q.shift()].adj) if (!seen.has(u)) { seen.add(u); q.push(u); }
 ok(seen.size === C.N, `all ${C.N} territories are connected`);
-ok(C.CONTINENTS.every(c => c.members.length >= 5), 'every continent has 5+ territories');
+ok(C.N === 42 && C.CONTINENTS.length === 6 && C.CONTINENTS.every(c => c.members.length >= 4), '42 territories on 6 continents');
+// the drawn map and the rules agree on land borders
+const M = require('../public/js/conquest-map.js');
+const key = k => T.findIndex(t => t.key === k);
+ok(T.every(t => M.terr[t.key]) && Object.keys(M.terr).length === C.N, 'every territory has a shape on the map');
+const land = new Set(M.adj);
+ok(M.adj.every(l => { const [a, b] = l.split('-').map(key); return T[a].adj.includes(b); }), 'every land border on the map is a link');
+ok(T.every(t => t.adj.every(u => land.has([t.key, T[u].key].sort().join('-')) || C.SEA.some(([a, b]) => (a === t.id && b === u) || (b === t.id && a === u)))), 'every other link is a sea route');
 
 // dice odds
 const b = C.battle(3, 2);
@@ -19,9 +26,28 @@ ok(Math.abs(C.battle(1, 1).win - 15 / 36) < 1e-9, '1 v 1 attack wins 41.7%');
 ok(b.win > 0.6 && b.win < 0.7 && C.battle(20, 5).win > 0.95, `blitz odds look right (3 v 2: ${(b.win * 100).toFixed(0)}%)`);
 
 // rules
-let s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng);
-ok(s.owner.filter(o => o === 0).length >= 17 && s.phase === 'setup', 'territories dealt, setup phase');
 let threw = false;
+let s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng);
+ok(s.owner.every(o => o === -1) && s.armies.every(a => a === 0) && s.phase === 'setup' && s.pool === 1 && s.setup.every(n => n === 35), 'classic setup: empty map, 35 armies each, claim one at a time');
+{
+  let st = s;
+  threw = false;
+  const first = st.turn;
+  st = C.apply(st, first, { type: 'place', t: 0, n: 1 });
+  ok(st.owner[0] === first && st.armies[0] === 1 && st.setup[first] === 34 && st.turn !== first, 'claiming takes one army from your 35 and passes the turn');
+  try { C.apply(st, st.turn, { type: 'place', t: 0, n: 1 }); } catch (e) { threw = e.rule; }
+  ok(threw, 'cannot claim a taken territory');
+  while (C.claiming(st)) st = C.apply(st, st.turn, { type: 'place', t: st.owner.indexOf(-1), n: 1 });
+  ok(st.phase === 'setup' && st.pool === Math.min(C.SETUP_BATCH, st.setup[st.turn]), 'after claiming, place in batches');
+  const total = i => st.armies.reduce((a, x, t) => a + (st.owner[t] === i ? x : 0), 0) + st.setup[i];
+  ok([0, 1, 2].every(i => total(i) === 35), 'armies on the map plus armies left = 35 for everyone');
+  while (st.phase === 'setup') st = C.apply(st, st.turn, { type: 'place', t: st.owner.indexOf(st.turn), n: st.pool });
+  ok(st.phase === 'reinforce' && st.turn === st.first && st.armies.reduce((a, x) => a + x, 0) === 105, 'setup ends with exactly 3 x 35 armies on the map');
+}
+const r4 = C.newGame([{}, {}, {}, {}], rng, { deal: 'random' });
+ok(r4.owner.every(o => o >= 0) && r4.setup.every((n, i) => n === 30 - r4.owner.filter(o => o === i).length), 'random deal: territories dealt with 1 army, the rest of 30 to place');
+s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng, { deal: 'random' });
+threw = false;
 try { C.apply(s, (s.turn + 1) % 3, { type: 'place', t: s.owner.indexOf((s.turn + 1) % 3), n: 1 }); } catch (e) { threw = e.rule; }
 ok(threw, 'out-of-turn action is refused');
 threw = false;
@@ -42,7 +68,7 @@ for (const n of [2, 3, 4, 6]) {
     let steps = 0;
     s = C.runBots(s, rng, (st, a, p) => {
       steps++;
-      if (st.phase !== 'occupy' && st.armies.some(x => x < 1)) throw new Error('army below 1');
+      if (st.phase !== 'occupy' && !C.claiming(st) && st.armies.some(x => x < 1)) throw new Error('army below 1');
     }, 20000);
     // rate a sample of decisions from a fresh game of the same size
     games++; rounds += s.round; actions += steps;
@@ -70,15 +96,15 @@ if (r2) ok(['inaccuracy', 'mistake', 'blunder', 'good'].includes(r2.kind) && r2.
 // attack ratings in a fixed position: player 0 holds most of the map, player 1 a few weak spots, player 2 one big stack
 {
   const K = k => T.findIndex(t => t.key === k);
-  let p = C.newGame([{ name: 'Me' }, { name: 'B' }, { name: 'C' }], rng);
+  let p = C.newGame([{ name: 'Me' }, { name: 'B' }, { name: 'C' }], rng, { deal: 'random' });
   p.owner = p.owner.map(() => 0); p.armies = p.armies.map(() => 3);
-  p.owner[K('arctic')] = 1; p.armies[K('arctic')] = 1;
-  p.owner[K('greenland')] = 1; p.armies[K('greenland')] = 2;
-  p.owner[K('india')] = 2; p.armies[K('india')] = 12;
-  p.armies[K('alaska')] = 25; p.armies[K('tibet')] = 2;
+  p.owner[K('yukon')] = 1; p.armies[K('yukon')] = 1;
+  // player 1 is down to one territory: taking it completes North America and knocks them out
+  p.owner[K('hindustan')] = 2; p.armies[K('hindustan')] = 12;
+  p.armies[K('beringia')] = 25; p.armies[K('tibet')] = 2;
   p.phase = 'attack'; p.pool = 0; p.turn = 0; p.conquered = false;
-  const strong = C.rate(p, 0, { type: 'attack', from: K('alaska'), to: K('arctic'), blitz: true });
-  const bad = C.rate(p, 0, { type: 'attack', from: K('tibet'), to: K('india'), blitz: true });
+  const strong = C.rate(p, 0, { type: 'attack', from: K('beringia'), to: K('yukon'), blitz: true });
+  const bad = C.rate(p, 0, { type: 'attack', from: K('tibet'), to: K('hindustan'), blitz: true });
   ok(strong && ['best', 'brilliant', 'excellent'].includes(strong.kind), `25 v 1 attack is rated well (${strong && strong.kind})`);
   ok(bad && ['mistake', 'blunder'].includes(bad.kind), `2 v 12 attack is rated badly (${bad && bad.kind}, ${bad && bad.win}% to win)`);
   const stop = C.rate(p, 0, { type: 'endAttack' });

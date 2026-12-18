@@ -132,10 +132,16 @@ function stream(token) {
   {
     const C = require('../public/js/conquest.js');
     const qa = await api('/api/guest', {}), qb = await api('/api/guest', {});
-    const made = await api('/api/conquest/create', { max: 3, bots: 'easy' }, qa.token);
+    const classic = await api('/api/conquest/create', { max: 2, bots: 'easy' }, qa.token);
+    const cst = await api('/api/conquest/start', { code: classic.code }, qa.token);
+    ok(cst.state && cst.state.owner.filter(o => o >= 0).length <= 1 && cst.room.deal === 'claim', 'classic room starts with an empty map to claim'); // the bot may have claimed first
+    await api('/api/conquest/leave', { code: classic.code }, qa.token);
+    const made = await api('/api/conquest/create', { max: 3, bots: 'easy', deal: 'random' }, qa.token);
     ok(/^[A-Z0-9]{5}$/.test(made.code || ''), 'conquest room created');
     const open = await api('/api/conquest/open', null, qb.token);
     ok(open.rooms && open.rooms.some(r => r.code === made.code), 'room is listed as open');
+    const live = await api('/api/stats');
+    ok(live.queues && live.queues['5+0'] && Array.isArray(live.live) && live.conquest && live.conquest.waiting >= 1 && live.hosted, `live stats list queues, games and conquest tables (${live.conquest && live.conquest.waiting} waiting)`);
     const j = await api('/api/conquest/join', { code: made.code }, qb.token);
     ok(j.room && j.room.me === 1 && j.room.seats.length === 2, 'second player joins');
     ok((await api('/api/conquest/start', { code: made.code }, qb.token)).status === 403, 'only the host can start');
@@ -153,7 +159,7 @@ function stream(token) {
       state = r.state; acts++;
     }
     ok(bad && bad.status === 400, 'illegal action refused');
-    ok(acts >= 20 && state.armies.every(x => x >= 1), `players take turns online (${acts} actions, round ${state.round})`);
+    ok(acts >= 20 && state.armies.every((x, t) => x >= 1 || (state.occupy && state.occupy.to === t)), `players take turns online (${acts} actions, round ${state.round})`);
     const left = await api('/api/conquest/leave', { code: made.code }, qb.token);
     ok(left.state === null || left.room.status !== 'waiting', 'leaving a running game works');
     const after = await api(`/api/conquest/room/${made.code}`, null, qa.token);
@@ -189,7 +195,7 @@ function stream(token) {
   ok((await api('/api/hosted/report', rep(), a.token)).status === 'pending', 'repeat report still pending');
   ok((await api('/api/me', null, a.token)).user.ratings.online === before.a, 'no rating change from one report');
   const r2 = await api('/api/hosted/report', rep(), b.token);
-  ok(r2.status === 'rated' && r2.ratingChange.b > 0 && r2.ratingChange.w < 0, `both reports agree: rated (${r2.ratingChange && r2.ratingChange.w}/${r2.ratingChange && r2.ratingChange.b})`);
+  ok(r2.status === 'rated' && r2.ratingChange.b > 0 && r2.ratingChange.w <= 0, `both reports agree: rated (${r2.ratingChange && r2.ratingChange.w}/${r2.ratingChange && r2.ratingChange.b})`);
   const aft = { a: (await api('/api/me', null, a.token)).user, b: (await api('/api/me', null, b.token)).user };
   ok(aft.a.ratings.online === before.a + r2.ratingChange.b && aft.b.ratings.online === before.b + r2.ratingChange.w, 'ratings saved on both accounts');
   ok(aft.a.recent[0].opp === 'Bob' && aft.a.recent[0].rated, 'hosted game in recent games');

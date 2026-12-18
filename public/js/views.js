@@ -131,7 +131,12 @@
         return;
       }
       const grid = h('div', { class: 'tc-grid' });
-      TCS.forEach(([t, kind]) => grid.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; CW.LS.set('cw_tc', t); renderOnline(); } }, t, h('small', null, kind))));
+      const qs = (CW.api.stats && CW.api.stats.queues) || {};
+      TCS.forEach(([t, kind]) => {
+        const qn = qs[t] || {};
+        const live = qn.seeking ? h('i', { class: 'tc-live seek', title: `${qn.seeking} waiting for an opponent` }, qn.seeking) : qn.playing ? h('i', { class: 'tc-live', title: `${qn.playing} playing` }, qn.playing) : null;
+        grid.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; CW.LS.set('cw_tc', t); renderOnline(); } }, t, h('small', null, kind), live));
+      });
       onlineCard.appendChild(grid);
       const ratedSw = h('input', { type: 'checkbox' });
       ratedSw.checked = rated && !store.isGuest();
@@ -147,6 +152,49 @@
       onlineCard.appendChild(h('div', { class: 'copy-row', style: { marginTop: '10px' } }, join, btn('Join', '', () => { const c = join.value.trim().toUpperCase(); if (c) CW.go('#/join/' + c); })));
       if (CW.api.stats) onlineCard.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px', marginBottom: 0 } }, `● ${CW.api.stats.online} online · ${CW.api.stats.playing} playing · ${CW.api.stats.seeking} looking for a game`));
     }
+
+    // LIVE activity: who is queuing for what, which games are on right now
+    const liveCard = h('div', { class: 'card live-card' });
+    function renderLive() {
+      liveCard.innerHTML = '';
+      const st = CW.api.stats;
+      liveCard.appendChild(h('div', { class: 'row wrap' }, h('h2', { style: { margin: 0 } }, h('span', { class: 'live-dot' }), 'Live now'), h('span', { class: 'spacer' }),
+        st && st.at ? h('span', { class: 'muted small' }, 'updated ' + new Date(st.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })) : null));
+      if (CW.api.online === false || !st) { liveCard.appendChild(h('p', { class: 'muted' }, CW.api.online === false ? 'Live activity shows up when the server is reachable.' : 'Loading…')); return; }
+      const q = st.queues || {}, hosted = st.hosted || {}, cq = st.conquest || {};
+      const chip = (icon, n, label, cls) => h('div', { class: 'live-chip ' + (cls || '') + (n ? ' hot' : '') }, h('span', { class: 'lc-i' }, icon), h('b', null, String(n || 0)), h('span', null, label));
+      liveCard.appendChild(h('div', { class: 'live-chips' },
+        chip('🟢', st.online, 'online'),
+        chip('⏳', st.seeking, 'in queue', 'seek'),
+        chip('♟', st.playing, 'playing'),
+        chip('🏠', (hosted.waiting || 0) + (hosted.playing || 0), 'hosted matches'),
+        chip('🌍', cq.players, 'in World Conquest')));
+      // queue heat per time control
+      const rows = Object.entries(q).filter(([, v]) => v.seeking || v.playing);
+      const max = Math.max(1, ...rows.map(([, v]) => v.seeking + v.playing));
+      const qbox = h('div', { class: 'live-queues' }, h('div', { class: 'muted small live-sub' }, 'Queues & games by time control'));
+      if (!rows.length) qbox.appendChild(h('div', { class: 'muted small' }, 'Nobody is queuing right now — start a seek and you\'ll be first in line.'));
+      for (const [t, v] of rows) {
+        qbox.appendChild(h('button', { class: 'live-q', title: `Play ${t}`, onclick: () => { tc = t; CW.LS.set('cw_tc', t); renderOnline(); seek(); } },
+          h('b', null, t),
+          h('span', { class: 'live-bar' }, h('i', { class: 'seek', style: { width: (v.seeking / max * 100) + '%' } }), h('i', { style: { width: (v.playing / max * 100) + '%' } })),
+          h('span', { class: 'small' }, v.seeking ? h('span', { class: 'gold' }, `${v.seeking} waiting`) : null, v.seeking && v.playing ? ' · ' : null, v.playing ? `${v.playing} playing` : null)));
+      }
+      const gbox = h('div', { class: 'live-games' }, h('div', { class: 'muted small live-sub' }, 'Games in progress'));
+      if (!(st.live || []).length) gbox.appendChild(h('div', { class: 'muted small' }, 'No games on the server right now.'));
+      for (const g of st.live || []) {
+        const nm = p => h('span', null, p.name, p.rating ? h('span', { class: 'muted small' }, ` ${p.rating}`) : null);
+        gbox.appendChild(h('a', { class: 'live-game', href: '#/online/' + g.id, title: 'Watch this game' },
+          h('span', { class: 'lg-p' }, h('i', { class: 'pc w' }), nm(g.white)), h('span', { class: 'muted small' }, 'vs'), h('span', { class: 'lg-p' }, h('i', { class: 'pc b' }), nm(g.black)),
+          h('span', { class: 'spacer' }), h('span', { class: 'badge' }, g.tc), g.rated ? h('span', { class: 'badge gold' }, 'Rated') : null, h('span', { class: 'lg-watch' }, '👁 Watch')));
+      }
+      const cbox = h('div', { class: 'live-cq' }, h('div', { class: 'muted small live-sub' }, 'World Conquest'),
+        h('div', { class: 'row wrap small' }, h('span', null, h('b', null, String(cq.waiting || 0)), ' table' + (cq.waiting === 1 ? '' : 's') + ' waiting for players'), h('span', { class: 'muted' }, '·'),
+          h('span', null, h('b', null, String(cq.playing || 0)), ' game' + (cq.playing === 1 ? '' : 's') + ' underway'), h('span', { class: 'spacer' }), btn(cq.waiting ? 'Join a table' : 'Open lobby', 'btn-sm', () => CW.go('#/conquest'))),
+        hosted.waiting || hosted.playing ? h('div', { class: 'muted small', style: { marginTop: '6px' } }, `🏠 ${hosted.playing || 0} player-hosted match${hosted.playing === 1 ? '' : 'es'} in progress · ${hosted.waiting || 0} host${hosted.waiting === 1 ? '' : 's'} waiting for a friend`) : null);
+      liveCard.appendChild(h('div', { class: 'live-grid' }, qbox, gbox));
+      liveCard.appendChild(cbox);
+    }
     async function seek() {
       try {
         await CW.online.ensure();
@@ -160,6 +208,10 @@
     }
     renderOnline();
     if (q.seek) setTimeout(seek, 100);
+    view.appendChild(liveCard);
+    renderLive();
+    if (CW.api.online) CW.api.refreshStats();
+    const liveTimer = setInterval(() => { if (document.visibilityState === 'visible' && CW.api.online) CW.api.refreshStats(); }, 10000);
 
     // OFFLINE card
     let ltc = 'none';
@@ -185,12 +237,14 @@
     grid.appendChild(h('div', { class: 'card' }, h('h2', null, '🌍 World Conquest'), h('p', { class: 'muted' }, 'A strategy game of armies and dice on a world map. Play bots, pass & play, or online with up to 6 players.'),
       btn('Play World Conquest', 'btn-lg btn-block', () => CW.go('#/conquest'))));
 
-    const onOnline = () => renderOnline();
+    // don't rebuild the online card while someone is typing a code in it
+    const onOnline = () => { if (!onlineCard.contains(document.activeElement)) renderOnline(); renderLive(); };
     document.addEventListener('cw:online', onOnline);
     document.addEventListener('cw:stats', onOnline);
     return () => {
       document.removeEventListener('cw:online', onOnline);
       document.removeEventListener('cw:stats', onOnline);
+      clearInterval(liveTimer);
       if (searching) CW.online.req('/api/seek/cancel', {}).catch(() => {});
     };
   });
@@ -447,22 +501,35 @@
       view.innerHTML = '';
       const s = store.settings();
       const peak = CW.skins.peak();
-      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎨 Piece Skins'), h('p', { class: 'muted' }, 'Unlock skins by reaching rating milestones (your peak online or vs bots) and by solving puzzles.')),
+      view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🎨 Piece Skins'), h('p', { class: 'muted' }, 'Unlock skins by reaching rating milestones (your peak online or vs bots), by solving puzzles and by earning achievements.')),
         h('div', { class: 'rchip', style: { background: 'var(--panel)' } }, h('div', { class: 'rl' }, 'Peak rating'), h('div', { class: 'rv gold' }, String(peak)))));
       view.appendChild(nextSkinCard());
-      const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
-      Pieces.SKINS.forEach(sk => {
+      const card = sk => {
         const un = CW.skins.unlocked(sk);
         const prev = h('div', { class: 'skin-prev' });
         const th = Pieces.BOARDS.find(b => b.id === s.board) || Pieces.BOARDS[0];
         [['w', 'k'], ['b', 'q'], ['w', 'n'], ['b', 'n'], ['w', 'q'], ['b', 'k']].forEach(([c, t], i) => prev.appendChild(h('div', { style: { backgroundImage: `url("${Pieces.pieceUrl(sk.id, c, t)}")`, backgroundColor: ((i + Math.floor(i / 3)) % 2) ? th.dark : th.light } })));
-        grid.appendChild(h('div', { class: 'skin-card' + (s.skin === sk.id ? ' on' : '') + (un ? '' : ' locked') }, prev, un ? null : h('div', { class: 'lock' }, '🔒'),
-          h('div', { class: 'row' }, h('b', null, sk.name), h('span', { class: 'spacer' }), sk.puzzles ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + '🧩 ' + sk.puzzles) : sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free')),
-          h('div', { class: 'muted small' }, sk.desc),
+        const ach = sk.achievement && CW.achievements.byId[sk.achievement];
+        const badge = ach ? h('span', { class: 'badge ' + (un ? 'green' : 'blue') }, (un ? '✓ ' : '') + ach.icon + ' ' + ach.name)
+          : sk.puzzles ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + '🧩 ' + sk.puzzles)
+          : sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free');
+        return h('div', { class: 'skin-card' + (s.skin === sk.id ? ' on' : '') + (un ? '' : ' locked') }, prev, un ? null : h('div', { class: 'lock' }, '🔒'),
+          h('div', { class: 'row wrap' }, h('b', null, sk.name), h('span', { class: 'spacer' }), badge),
+          h('div', { class: 'muted small' }, ach ? (un ? sk.desc : 'Unlock: ' + ach.desc) : sk.desc),
           un ? btn(s.skin === sk.id ? 'Equipped' : 'Equip', 'btn-sm ' + (s.skin === sk.id ? '' : 'btn-primary'), () => { store.setSetting('skin', sk.id); CW.sound.play('good'); render(); })
-            : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, sk.puzzles ? CW.skins.solved() / sk.puzzles * 100 : peak / sk.unlock * 100) + '%' } }))));
-      });
+            : ach ? h('div', { class: 'muted small' }, 'Earn it in any game vs a bot or online.')
+            : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, sk.puzzles ? CW.skins.solved() / sk.puzzles * 100 : peak / sk.unlock * 100) + '%' } })));
+      };
+      const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
+      Pieces.SKINS.filter(sk => !sk.achievement).forEach(sk => grid.appendChild(card(sk)));
       view.appendChild(grid);
+      const achSkins = Pieces.SKINS.filter(sk => sk.achievement);
+      const earned = achSkins.filter(sk => CW.skins.unlocked(sk)).length;
+      view.appendChild(h('h2', { class: 'section-title' }, `🏅 Achievement skins `, h('span', { class: 'muted small' }, `${earned} / ${achSkins.length} earned`)));
+      view.appendChild(h('p', { class: 'muted' }, 'Pull off something special in a real game — a lone-kings finish, a stalemate, a knight checkmate — and its skin is yours.'));
+      const ag = h('div', { class: 'grid grid-4' });
+      achSkins.forEach(sk => ag.appendChild(card(sk)));
+      view.appendChild(ag);
       view.appendChild(h('h2', { class: 'section-title' }, 'Board themes'));
       const bg = h('div', { class: 'grid grid-4' });
       Pieces.BOARDS.forEach(b => {

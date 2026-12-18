@@ -1,5 +1,5 @@
 /*
- * World Conquest: a turn-based territory strategy game on an original 53-region world map.
+ * World Conquest: a turn-based territory strategy game on a 42-territory world map (6 continents).
  * Rules engine, bots and move ratings, shared by the browser and both servers.
  *
  * Turn: reinforce (territories / 3, min 3, + continent bonuses + card sets) -> attack (dice, up to
@@ -14,56 +14,47 @@
 
   const CONTINENTS = [
     { id: 'na', name: 'North America', bonus: 5 },
-    { id: 'sa', name: 'South America', bonus: 3 },
+    { id: 'sa', name: 'South America', bonus: 2 },
     { id: 'eu', name: 'Europe', bonus: 5 },
-    { id: 'me', name: 'Middle East', bonus: 3 },
-    { id: 'af', name: 'Africa', bonus: 4 },
+    { id: 'af', name: 'Africa', bonus: 3 },
     { id: 'as', name: 'Asia', bonus: 7 },
     { id: 'oc', name: 'Oceania', bonus: 2 },
   ];
-  // [key, name, continent, lon, lat] — lon/lat is the label point (and Voronoi seed for the map)
+  // [key, name, continent]. Shapes come from conquest-map.js (real coastlines, our own regions).
   const TERR = [
-    ['alaska', 'Alaska', 'na', -153, 64], ['arctic', 'Arctic Canada', 'na', -108, 64], ['greenland', 'Greenland', 'na', -42, 73],
-    ['cascadia', 'Cascadia', 'na', -121, 46], ['prairies', 'Prairies', 'na', -106, 53], ['laurentia', 'Laurentia', 'na', -76, 52],
-    ['heartland', 'Heartland', 'na', -99, 39], ['appalachia', 'Appalachia', 'na', -82, 36], ['mexico', 'Mexico', 'na', -101, 22],
-    ['colombia', 'Gran Colombia', 'sa', -70, 5], ['amazonia', 'Amazonia', 'sa', -60, -4], ['andes', 'Andes', 'sa', -71, -15],
-    ['highlands', 'Brazilian Highlands', 'sa', -45, -13], ['pampas', 'Pampas', 'sa', -65, -36],
-    ['iceland', 'Iceland', 'eu', -18.5, 65], ['britain', 'British Isles', 'eu', -3, 54], ['scandinavia', 'Scandinavia', 'eu', 17, 64],
-    ['iberia', 'Iberia', 'eu', -4, 40], ['gaul', 'Gaul', 'eu', 2, 46.5], ['alpine', 'Alpine', 'eu', 13, 50.5],
-    ['italia', 'Italia', 'eu', 13.5, 42.5], ['balkans', 'Balkans', 'eu', 23, 43], ['plains', 'Eastern Plains', 'eu', 36, 54],
-    ['anatolia', 'Anatolia', 'me', 33, 39], ['caucasus', 'Caucasus', 'me', 46, 43], ['levant', 'Levant', 'me', 39, 32],
-    ['arabia', 'Arabia', 'me', 46, 22], ['persia', 'Persia', 'me', 57, 31],
-    ['maghreb', 'Maghreb', 'af', 2, 29], ['egypt', 'Egypt', 'af', 29, 26], ['westafrica', 'West Africa', 'af', -8, 11],
-    ['sahel', 'Sahel', 'af', 17, 14], ['horn', 'Horn of Africa', 'af', 42, 8], ['congo', 'Congo', 'af', 20, -2],
-    ['eastafrica', 'East Africa', 'af', 35, -7], ['southafrica', 'Southern Africa', 'af', 25, -26], ['madagascar', 'Madagascar', 'af', 46.7, -19.5],
-    ['wsiberia', 'West Siberia', 'as', 75, 62], ['taiga', 'Taiga', 'as', 106, 64], ['fareast', 'Far East', 'as', 147, 63],
-    ['kazakh', 'Kazakh Steppe', 'as', 67, 46], ['mongolia', 'Mongolia', 'as', 103, 47], ['manchuria', 'Manchuria', 'as', 127, 46],
-    ['china', 'China', 'as', 112, 30], ['tibet', 'Tibet', 'as', 87, 33], ['india', 'India', 'as', 78, 20],
-    ['indochina', 'Indochina', 'as', 102, 15], ['japan', 'Japan', 'as', 138.5, 37.5],
-    ['sunda', 'Sunda Islands', 'oc', 113, -1], ['newguinea', 'New Guinea', 'oc', 141, -5.5],
-    ['waustralia', 'Western Australia', 'oc', 123, -26], ['eaustralia', 'Eastern Australia', 'oc', 145, -27], ['newzealand', 'New Zealand', 'oc', 172, -41],
+    ['beringia', 'Beringia', 'na'], ['yukon', 'Yukon Wilds', 'na'], ['hudson', 'Hudson Shield', 'na'], ['laurentia', 'Laurentia', 'na'],
+    ['greenland', 'Greenland', 'na'], ['frontier', 'Western Frontier', 'na'], ['seaboard', 'Eastern Seaboard', 'na'], ['mesoamerica', 'Mesoamerica', 'na'],
+    ['caribe', 'Caribbean Coast', 'sa'], ['andes', 'Andean Highlands', 'sa'], ['brazil', 'Amazon Basin', 'sa'], ['pampas', 'Southern Cone', 'sa'],
+    ['nordic', 'Norden', 'eu'], ['britannia', 'Britannia', 'eu'], ['iberia', 'Iberia', 'eu'], ['gallia', 'Gallia', 'eu'],
+    ['mittel', 'Mitteleuropa', 'eu'], ['adriatic', 'Adriatic & Balkans', 'eu'], ['ruthenia', 'Ruthenia', 'eu'],
+    ['maghreb', 'Maghreb', 'af'], ['nile', 'Nile Valley', 'af'], ['sahel', 'Sahel & Guinea Coast', 'af'], ['congo', 'Congo Basin', 'af'],
+    ['horn', 'East Africa', 'af'], ['cape', 'Southern Africa', 'af'],
+    ['levant', 'Anatolia & Levant', 'as'], ['arabia', 'Arabia', 'as'], ['persia', 'Persia & Indus', 'as'], ['steppe', 'Kazakh Steppe', 'as'],
+    ['hindustan', 'Hindustan', 'as'], ['urals', 'Urals', 'as'], ['tunguska', 'Central Siberia', 'as'], ['okhotsk', 'Okhotsk Coast', 'as'],
+    ['mongolia', 'Mongolia', 'as'], ['tibet', 'Tibet & Xinjiang', 'as'], ['cathay', 'Cathay', 'as'], ['japan', 'Japan', 'as'], ['indochina', 'Indochina', 'as'],
+    ['sunda', 'Sundaland', 'oc'], ['papua', 'Melanesia', 'oc'], ['westralia', 'Western Australia', 'oc'], ['eastralia', 'Tasman Coast', 'oc'],
   ];
-  const LINKS = ('alaska-arctic alaska-cascadia alaska-fareast arctic-cascadia arctic-prairies arctic-laurentia arctic-greenland ' +
-    'greenland-laurentia greenland-iceland cascadia-prairies cascadia-heartland prairies-laurentia prairies-heartland ' +
-    'laurentia-heartland laurentia-appalachia heartland-appalachia heartland-mexico appalachia-mexico mexico-colombia ' +
-    'colombia-amazonia colombia-andes amazonia-andes amazonia-highlands amazonia-pampas andes-pampas highlands-pampas highlands-westafrica ' +
-    'iceland-britain iceland-scandinavia britain-scandinavia britain-gaul scandinavia-alpine scandinavia-plains iberia-gaul iberia-maghreb ' +
-    'gaul-alpine gaul-italia alpine-italia alpine-balkans alpine-plains italia-balkans italia-maghreb balkans-plains balkans-anatolia ' +
-    'plains-wsiberia plains-kazakh plains-caucasus anatolia-caucasus anatolia-levant caucasus-persia caucasus-kazakh ' +
-    'levant-egypt levant-arabia levant-persia arabia-persia arabia-horn persia-kazakh persia-india ' +
-    'maghreb-egypt maghreb-westafrica maghreb-sahel egypt-sahel egypt-horn westafrica-sahel westafrica-congo sahel-horn sahel-congo ' +
-    'horn-congo horn-eastafrica congo-eastafrica congo-southafrica eastafrica-southafrica eastafrica-madagascar southafrica-madagascar ' +
-    'wsiberia-kazakh wsiberia-taiga wsiberia-mongolia taiga-mongolia taiga-fareast taiga-manchuria fareast-manchuria fareast-japan ' +
-    'kazakh-mongolia kazakh-tibet mongolia-manchuria mongolia-china mongolia-tibet manchuria-china manchuria-japan china-tibet ' +
-    'china-indochina tibet-india india-indochina indochina-sunda sunda-newguinea sunda-waustralia newguinea-eaustralia ' +
-    'waustralia-eaustralia eaustralia-newzealand').split(' ');
+  // land borders (checked against the map by scripts/test-conquest.js), then sea routes
+  const LAND = ('adriatic-gallia adriatic-levant adriatic-mittel adriatic-ruthenia andes-brazil andes-caribe andes-pampas arabia-levant ' +
+    'arabia-persia beringia-yukon brazil-caribe brazil-pampas cape-congo cape-horn caribe-mesoamerica cathay-indochina ' +
+    'cathay-mongolia cathay-okhotsk cathay-tibet cathay-tunguska congo-horn congo-nile congo-sahel eastralia-westralia ' +
+    'frontier-hudson frontier-mesoamerica frontier-seaboard frontier-yukon gallia-iberia gallia-mittel hindustan-indochina ' +
+    'hindustan-persia hindustan-tibet horn-nile hudson-laurentia hudson-seaboard hudson-yukon indochina-sunda indochina-tibet ' +
+    'laurentia-seaboard levant-nile levant-persia levant-ruthenia levant-urals maghreb-nile maghreb-sahel ' +
+    'mesoamerica-seaboard mittel-nordic mittel-ruthenia mongolia-tibet mongolia-tunguska mongolia-urals nile-sahel ' +
+    'nordic-ruthenia okhotsk-tunguska papua-sunda persia-steppe persia-tibet ruthenia-urals steppe-tibet steppe-urals ' +
+    'tibet-urals tunguska-urals').split(' ');
+  const SEA = ('beringia-okhotsk greenland-laurentia greenland-hudson greenland-nordic nordic-britannia britannia-gallia iberia-maghreb ' +
+    'adriatic-maghreb arabia-horn arabia-nile brazil-sahel sunda-westralia papua-eastralia japan-cathay japan-okhotsk').split(' ');
+  const LINKS = LAND.concat(SEA);
 
   const N = TERR.length;
   const KEY = {};
   TERR.forEach((t, i) => { KEY[t[0]] = i; });
-  const TERRITORIES = TERR.map((t, i) => ({ id: i, key: t[0], name: t[1], continent: t[2], lon: t[3], lat: t[4], adj: [] }));
+  const TERRITORIES = TERR.map((t, i) => ({ id: i, key: t[0], name: t[1], continent: t[2], adj: [] }));
   for (const l of LINKS) {
     const [a, b] = l.split('-').map(k => KEY[k]);
+    if (a == null || b == null || TERRITORIES[a].adj.includes(b)) throw new Error('bad link ' + l);
     TERRITORIES[a].adj.push(b); TERRITORIES[b].adj.push(a);
   }
   const ADJ = TERRITORIES.map(t => t.adj);
@@ -74,7 +65,9 @@
     { name: 'Red', hex: '#e2524a' }, { name: 'Blue', hex: '#4a86e8' }, { name: 'Green', hex: '#43b36a' },
     { name: 'Gold', hex: '#e3b23c' }, { name: 'Purple', hex: '#9b62e0' }, { name: 'Teal', hex: '#34bfbf' },
   ];
-  const START_ARMIES = { 2: 45, 3: 40, 4: 35, 5: 30, 6: 25 };
+  // Classic counts. They include the one army you put on each territory you claim, so the map starts empty.
+  const START_ARMIES = { 2: 40, 3: 35, 4: 30, 5: 25, 6: 20 };
+  const SETUP_BATCH = 3; // after every territory is claimed, players place up to this many per setup turn
   const SYMBOLS = ['infantry', 'cavalry', 'artillery'];
   // sloppy: chance of a random placement; minWin: least odds it will attack at; fortify: moves armies at all
 const BOT_LEVELS = {
@@ -92,26 +85,36 @@ const BOT_LEVELS = {
   function tradeValue(n) { return n < 6 ? [4, 6, 8, 10, 12, 15][n] : 15 + 5 * (n - 5); }
 
   // ------------------------------------------------------------------ setup
-  /** players: [{ id, name, bot: false | 'easy' | 'normal' | 'hard' }] (2–6) */
-  function newGame(players, rng) {
+  /**
+   * players: [{ id, name, bot: false | 'easy' | 'normal' | 'hard' }] (2–6)
+   * opts.deal: 'claim' (default, classic: take turns claiming empty territories with one army each,
+   * then place the rest) or 'random' (territories dealt out with one army each, then place the rest).
+   * Either way each player's starting armies (START_ARMIES) include the ones on their territories.
+   */
+  function newGame(players, rng, opts) {
+    opts = opts || {};
     rng = rng || Math.random;
     if (players.length < 2 || players.length > 6) throw new Error('2 to 6 players');
     const np = players.length;
     const s = {
       players: players.map((p, i) => ({ id: p.id || 'p' + i, name: p.name || COLORS[i].name, bot: p.bot || false, color: i, cards: [], out: false, left: false })),
-      owner: Array(N).fill(0), armies: Array(N).fill(1),
+      owner: Array(N).fill(-1), armies: Array(N).fill(0), deal: opts.deal === 'random' ? 'random' : 'claim',
       turn: Math.floor(rng() * np), first: 0, phase: 'setup', pool: 0, setup: [],
       deck: [], discard: [], trades: 0, conquered: false, occupy: null, winner: null, round: 1, seq: 0, log: [], lastAttack: null,
     };
     s.first = s.turn;
-    const order = shuffle([...Array(N).keys()], rng);
-    order.forEach((t, k) => { s.owner[t] = (s.first + k) % np; });
-    s.setup = s.players.map((p, i) => START_ARMIES[np] - s.owner.filter(o => o === i).length);
-    s.pool = s.setup[s.turn];
+    s.setup = s.players.map(() => START_ARMIES[np]);
+    if (s.deal === 'random') {
+      shuffle([...Array(N).keys()], rng).forEach((t, k) => { const o = (s.first + k) % np; s.owner[t] = o; s.armies[t] = 1; s.setup[o]--; });
+    }
+    s.pool = setupPool(s, s.turn);
     s.deck = shuffle([...Array(N).keys()].map(t => ({ t, sym: SYMBOLS[t % 3] })).concat([{ t: -1, sym: 'wild' }, { t: -1, sym: 'wild' }]), rng);
     log(s, { type: 'start' });
     return s;
   }
+  const claiming = s => s.owner.includes(-1);
+  /** Armies the player places in this setup turn: one while claiming, then up to SETUP_BATCH. */
+  const setupPool = (s, p) => Math.min(claiming(s) ? 1 : SETUP_BATCH, s.setup[p]);
   function log(s, e) {
     e.seq = ++s.seq;
     s.log.push(e);
@@ -200,6 +203,7 @@ const BOT_LEVELS = {
     const cnt = s.players.map(() => Array(CONT.length).fill(0));
     for (let t = 0; t < N; t++) {
       const o = owner[t];
+      if (o < 0) continue; // not claimed yet
       terr[o]++; cnt[o][CONT_OF[t]]++;
       let threat = 0, border = false;
       for (const u of ADJ[t]) if (owner[u] !== o) { border = true; threat = Math.max(threat, armies[u] - 1); }
@@ -288,6 +292,21 @@ const BOT_LEVELS = {
   function placeOptions(s, p, n) {
     return owned(s, p).map(t => ({ t, v: placeValue(s, p, t, n) })).sort((a, b) => b.v - a.v);
   }
+  /** Empty territories to claim, best first: build towards a continent, stay together, keep away from crowds. */
+  function claimOptions(s, p) {
+    const out = [];
+    for (let t = 0; t < N; t++) {
+      if (s.owner[t] !== -1) continue;
+      const c = CONT[CONT_OF[t]], size = c.members.length;
+      const mine = c.members.filter(u => s.owner[u] === p).length, theirs = c.members.filter(u => s.owner[u] >= 0 && s.owner[u] !== p).length;
+      const nb = ADJ[t], own = nb.filter(u => s.owner[u] === p).length, foe = nb.filter(u => s.owner[u] >= 0 && s.owner[u] !== p).length;
+      // a continent still open to you is worth its bonus per territory; one someone else has a grip on is not
+      const open = theirs === 0 ? 1 : Math.max(0, 1 - theirs / Math.max(1, size - mine));
+      const v = 6 * (c.bonus / size) * open * (1 + mine / size) + 1.2 * own - 0.6 * foe + 0.4 * (nb.length <= 2 ? 1 : 0);
+      out.push({ t, v });
+    }
+    return out.sort((a, b) => b.v - a.v);
+  }
   function fortifyOptions(s, p) {
     const out = [{ skip: true, v: value(s, p, s.owner, s.armies, -1, MOB) }];
     for (let t = 0; t < N; t++) {
@@ -320,12 +339,18 @@ const BOT_LEVELS = {
       case 'place': {
         if (s.phase !== 'setup' && s.phase !== 'reinforce') err('You can only place armies at the start of your turn');
         const t = a.t, n = Math.floor(a.n || 1);
-        if (s.owner[t] !== p) err('Place armies on your own territory');
+        if (!(t >= 0 && t < N)) err('Pick a territory');
+        const claim = s.phase === 'setup' && claiming(s);
+        if (claim) {
+          if (s.owner[t] !== -1) err('Claim an empty territory: every territory needs an owner before you reinforce');
+          if (n !== 1) err('Claim one territory at a time');
+          s.owner[t] = p;
+        } else if (s.owner[t] !== p) err('Place armies on your own territory');
         if (!(n >= 1 && n <= s.pool)) err('Not that many armies to place');
         s.armies[t] += n; s.pool -= n;
-        log(s, { type: 'place', p, t, n });
+        log(s, { type: 'place', p, t, n, claim });
         if (s.phase === 'setup') {
-          s.setup[p] = s.pool;
+          s.setup[p] -= n;
           if (!s.pool) nextSetup(s);
         } else if (!s.pool && me.cards.length < 5) s.phase = 'attack';
         return s;
@@ -435,7 +460,7 @@ const BOT_LEVELS = {
     const np = s.players.length;
     for (let k = 1; k <= np; k++) {
       const q = (s.turn + k) % np;
-      if (s.setup[q] > 0) { s.turn = q; s.pool = s.setup[q]; return; }
+      if (s.setup[q] > 0) { s.turn = q; s.pool = setupPool(s, q); return; }
     }
     s.turn = s.first;
     startTurn(s);
@@ -478,7 +503,8 @@ const BOT_LEVELS = {
     const hand = s.players[p].cards;
     switch (s.phase) {
       case 'setup': {
-        const n = Math.min(3, s.pool);
+        if (claiming(s)) return { type: 'place', t: pick(claimOptions(s, p)).t, n: 1 };
+        const n = s.pool;
         return { type: 'place', t: pick(placeOptions(s, p, n)).t, n };
       }
       case 'reinforce': {
@@ -588,13 +614,14 @@ const BOT_LEVELS = {
 
   // ------------------------------------------------------------------ online rooms (used by both servers)
   // room: { code, max, bots, status: 'waiting' | 'playing' | 'over' | 'closed', seats: [{ id, name }], state, deadline, turnKey, strikes, at }
-  const TURN_MS = 150e3, SETUP_MS = 90e3, MAX_STRIKES = 3;
+  const TURN_MS = 150e3, SETUP_MS = 60e3, MAX_STRIKES = 3;
   function httpErr(status, m) { const e = new Error(m); e.status = status; throw e; }
   function createRoom(code, who, o) {
     o = o || {};
     const max = Math.max(2, Math.min(6, Math.floor(o.max) || 4));
     const bots = ['easy', 'normal', 'hard'].includes(o.bots) ? o.bots : null;
-    return { code, max, bots, status: 'waiting', seats: [{ id: who.id, name: who.name }], state: null, deadline: 0, turnKey: '', strikes: {}, at: Date.now(), created: Date.now() };
+    const deal = o.deal === 'random' ? 'random' : 'claim';
+    return { code, max, bots, deal, status: 'waiting', seats: [{ id: who.id, name: who.name }], state: null, deadline: 0, turnKey: '', strikes: {}, at: Date.now(), created: Date.now() };
   }
   const seatOf = (room, id) => room.seats.findIndex(x => x.id === id);
   function joinRoom(room, who) {
@@ -625,7 +652,7 @@ const BOT_LEVELS = {
     const names = ['Atlas', 'Boudica', 'Cyrus', 'Dido', 'Ezana', 'Fenna'];
     if (room.bots) for (let i = players.length; i < room.max; i++) players.push({ id: 'bot' + i, name: names[i], bot: room.bots });
     if (players.length < 2) httpErr(409, 'You need at least 2 players');
-    room.state = newGame(players, rng);
+    room.state = newGame(players, rng, { deal: room.deal });
     room.status = 'playing';
     return settle(room, rng);
   }
@@ -680,7 +707,7 @@ const BOT_LEVELS = {
   }
   function roomView(room, who, sinceSeq) {
     const me = seatOf(room, who.id);
-    const r = { code: room.code, max: room.max, bots: room.bots, status: room.status, me, deadline: room.deadline,
+    const r = { code: room.code, max: room.max, bots: room.bots, deal: room.deal || 'claim', status: room.status, me, deadline: room.deadline,
       seats: room.seats.map(x => ({ name: x.name })) };
     const changed = room.state && String(room.state.seq) !== String(sinceSeq);
     return { room: r, state: changed ? view(room.state, me) : null };
@@ -689,7 +716,8 @@ const BOT_LEVELS = {
 
   return {
     Room,
-    BOT_LEVELS, CONTINENTS: CONT, TERRITORIES, ADJ, COLORS, START_ARMIES, KINDS, N,
+    BOT_LEVELS, CONTINENTS: CONT, TERRITORIES, ADJ, COLORS, START_ARMIES, SETUP_BATCH, KINDS, N,
+    SEA: SEA.map(l => l.split('-').map(k => KEY[k])), claiming,
     newGame, apply, botAction, runBots, rate, value, attackOptions, accuracy, view, income, sets, validSet, tradeValue, connected, battle, shares, isBot, alive,
   };
 });
