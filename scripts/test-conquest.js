@@ -27,7 +27,7 @@ ok(b.win > 0.6 && b.win < 0.7 && C.battle(20, 5).win > 0.95, `blitz odds look ri
 
 // rules
 let threw = false;
-let s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng);
+let s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng, { deal: 'claim' });
 ok(s.owner.every(o => o === -1) && s.armies.every(a => a === 0) && s.phase === 'setup' && s.pool === 1 && s.setup.every(n => n === 35), 'classic setup: empty map, 35 armies each, claim one at a time');
 {
   let st = s;

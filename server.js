@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Chess } = require('./public/js/chess.js');
 const Conquest = require('./public/js/conquest.js');
+const Universe = require('./public/js/universe.js');
 
 const PORT = +process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -86,10 +87,11 @@ function publicUser(u) {
   return {
     username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games,
     puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch,
+    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), tags: Universe.tagsOf(u),
   };
 }
 function profileCard(u) {
-  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10) };
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10), tags: Universe.tagsOf(u) };
 }
 
 // ---------------------------------------------------------------- friends
@@ -104,7 +106,7 @@ function friendCode(u) {
 }
 function friendView(u) {
   const x = idents.get('u:' + u.key);
-  return { username: u.username, ratings: u.ratings, online: !!(x && x.sockets.size) };
+  return { username: u.username, ratings: u.ratings, online: !!(x && x.sockets.size), tags: Universe.tagsOf(u) };
 }
 function liveInvites(u) { return (u.invites || []).filter(i => Date.now() - i.at < INVITE_TTL && challenges.has(i.code)); }
 
@@ -156,7 +158,7 @@ const games = new Map();
 let seeks = []; // {id, tc, rated, rating, name, at}
 const challenges = new Map();
 function makeChallenge(sess, b) {
-  const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+  const tc = Universe.parseTc(b.tc, TIME_CONTROLS, Universe.hasUniverse(sess.user)) ? String(b.tc) : '10+0';
   let code;
   do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || challenges.has(code));
   challenges.set(code, { code, creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() });
@@ -170,7 +172,7 @@ const HOSTED_END_REASONS = ['resignation', 'timeout', 'timeout vs insufficient m
 function checkHostedReport(b) {
   if (!b || typeof b !== 'object') return { error: 'Bad report' };
   if (typeof b.id !== 'string' || !/^[a-f0-9]{12}$/.test(b.id)) return { error: 'Bad game id' };
-  if (!TIME_CONTROLS[b.tc]) return { error: 'Unknown time control' };
+  if (!Universe.parseTc(b.tc, TIME_CONTROLS, true)) return { error: 'Unknown time control' };
   if (!['1-0', '0-1', '1/2-1/2'].includes(b.result)) return { error: 'Bad result' };
   const uw = db.users[String(b.white || '').toLowerCase()], ub = db.users[String(b.black || '').toLowerCase()];
   if (!uw || !ub) return { error: 'Both players need Chess World accounts' };
@@ -198,7 +200,7 @@ function liveStats() {
   for (const tc of Object.keys(TIME_CONTROLS)) queues[tc] = { seeking: 0, playing: 0 };
   for (const sk of seeks) if (queues[sk.tc]) queues[sk.tc].seeking++;
   for (const g of active) if (queues[g.tc]) queues[g.tc].playing += 2;
-  const pub = x => ({ name: x.name, rating: x.rating, guest: !!x.guest });
+  const pub = x => ({ name: x.name, rating: x.rating, guest: !!x.guest, tags: x.tags || [] });
   const live = active.sort((a, b) => ((b.white.rating || 0) + (b.black.rating || 0)) - ((a.white.rating || 0) + (a.black.rating || 0))).slice(0, 8)
     .map(g => ({ id: g.id, tc: g.tc, rated: g.rated, white: pub(g.white), black: pub(g.black), moves: g.moves.length, since: g.created }));
   const hostedRooms = [...rooms.values()].filter(r => now - r.at < 3600e3);
@@ -212,13 +214,13 @@ function liveStats() {
   return { online: onlineCount(), playing: active.length * 2, players: Object.keys(db.users).length, seeking: seeks.length, queues, live, hosted, conquest, at: now };
 }
 function playerInfo(sess, tcKey) {
-  return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null };
+  return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null, tags: sess.user ? Universe.tagsOf(sess.user) : [] };
 }
 
 function createGame(a, b, tc, rated, colorPref) {
   let white = a, black = b;
   if (colorPref === 'black' || (colorPref !== 'white' && Math.random() < 0.5)) { white = b; black = a; }
-  const [mins, inc] = TIME_CONTROLS[tc];
+  const [mins, inc] = Universe.parseTc(tc, TIME_CONTROLS, true);
   const g = {
     id: crypto.randomBytes(6).toString('hex'),
     white, black, tc, base: mins * 60000, inc: inc * 1000,
@@ -241,8 +243,8 @@ function view(g, forId) {
   const now = Date.now();
   return {
     id: g.id, tc: g.tc, rated: g.rated,
-    white: { name: g.white.name, rating: g.white.rating, guest: g.white.guest },
-    black: { name: g.black.name, rating: g.black.rating, guest: g.black.guest },
+    white: { name: g.white.name, rating: g.white.rating, guest: g.white.guest, tags: g.white.tags || [] },
+    black: { name: g.black.name, rating: g.black.rating, guest: g.black.guest, tags: g.black.tags || [] },
     moves: g.moves, fen: g.chess.fen(), turn: g.chess.turnColor(),
     status: g.status, result: g.result, reason: g.reason, drawOffer: g.drawOffer,
     ratingChange: g.ratingChange, chat: g.chat.slice(-20), rematch: g.rematch,
@@ -448,6 +450,8 @@ async function api(req, res, url) {
     if (!USERNAME_RE.test(username)) return json(res, 400, { error: 'Username must be 3-20 letters, numbers, _ or -' });
     if (password.length < 6 || password.length > 200) return json(res, 400, { error: 'Password must be at least 6 characters' });
     if (db.users[username.toLowerCase()]) return json(res, 409, { error: 'That username is taken' });
+    // the site owner's name can only be registered with SENPAI_CODE, so nobody else can claim it first
+    if (Universe.isSenpai(username) && !(process.env.SENPAI_CODE && b.code === process.env.SENPAI_CODE)) return json(res, 403, { error: 'That username is reserved' });
     const u = newUser(username, password);
     if (b.progress) mergeProgress(u, b.progress);
     db.users[u.key] = u;
@@ -483,7 +487,7 @@ async function api(req, res, url) {
     const type = ['online', 'bots', 'puzzles'].includes(url.searchParams.get('type')) ? url.searchParams.get('type') : 'online';
     const list = Object.values(db.users).filter(u => type === 'puzzles' ? u.puzzlesSolved > 0 : totalGames(u.games[type]) > 0)
       .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
-      .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : totalGames(u.games[type]) }));
+      .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : totalGames(u.games[type]), tags: Universe.tagsOf(u) }));
     return json(res, 200, { type, entries: list });
   }
   if (p.startsWith('/api/user/')) {
@@ -507,6 +511,22 @@ async function api(req, res, url) {
   if (!sess) return json(res, 401, { error: 'Please sign in or continue as guest' });
 
   if (p === '/api/me') return sess.user ? json(res, 200, { user: publicUser(sess.user) }) : json(res, 200, { guest: { name: sess.name } });
+  // ---- senpai (the site owner) gives and takes Universe
+  if (p === '/api/universe/members') {
+    if (!sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
+    const members = Object.values(db.users).filter(u => u.universe && u.universe.on).map(u => ({ username: u.username, since: u.universe.since }));
+    return json(res, 200, { members });
+  }
+  if (p === '/api/universe/grant' && m === 'POST') {
+    if (!sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
+    const b = await readBody(req);
+    const u = db.users[String(b.username || '').trim().toLowerCase()];
+    if (!u) return json(res, 404, { error: 'No player with that username' });
+    if (Universe.isSenpai(u.username)) return json(res, 400, { error: 'Senpai always has Universe' });
+    u.universe = b.on === false ? { on: false, since: null } : { on: true, since: Date.now() };
+    save();
+    return json(res, 200, { username: u.username, universe: Universe.hasUniverse(u) });
+  }
   if (p === '/api/progress' && m === 'POST') {
     if (!sess.user) return json(res, 403, { error: 'Guests cannot save progress' });
     mergeProgress(sess.user, await readBody(req));
@@ -609,7 +629,7 @@ async function api(req, res, url) {
   if (p === '/api/room' && m === 'POST') {
     if (limited(req, 'room', 60, 600e3)) return json(res, 429, { error: 'Too many requests' });
     const b = await readBody(req);
-    const tc = TIME_CONTROLS[b.tc] ? b.tc : '10+0';
+    const tc = Universe.parseTc(b.tc, TIME_CONTROLS, Universe.hasUniverse(sess.user)) ? String(b.tc) : '10+0';
     let code;
     do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || rooms.has(code) || challenges.has(code));
     rooms.set(code, { code, host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now(), guest: null, offer: null, answer: null });
@@ -719,8 +739,15 @@ async function api(req, res, url) {
       return json(res, 200, { ok: true });
     }
     if (action === 'chat') {
-      const i = num(b.i, 0, QUICK_CHAT.length - 1, 0);
-      if (g.chat.length < 200) g.chat.push({ from: color, text: QUICK_CHAT[i], at: Date.now() });
+      // Universe members may type their own message; everyone else picks a quick-chat phrase
+      let text = QUICK_CHAT[num(b.i, 0, QUICK_CHAT.length - 1, 0)], free = false;
+      if (b.text != null) {
+        if (!Universe.hasUniverse(sess.user)) return json(res, 403, { error: 'Free chat is a Universe perk' });
+        if (limited(req, 'chat', 40, 60e3)) return json(res, 429, { error: 'Slow down a little' });
+        text = Universe.cleanChat(b.text); free = true;
+        if (!text) return json(res, 400, { error: 'Empty message' });
+      }
+      if (g.chat.length < 200) g.chat.push({ from: color, text, free, at: Date.now() });
       broadcast(g);
       return json(res, 200, { ok: true });
     }

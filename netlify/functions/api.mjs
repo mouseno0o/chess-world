@@ -4,7 +4,7 @@ import { createApi, blobsAdapter } from '../lib/api.mjs';
 
 export default async (req, context) => {
   const store = blobsAdapter(getStore({ name: 'chess-world', consistency: 'strong' }));
-  const handle = createApi(store, { corsOrigin: process.env.CORS_ORIGIN || '' });
+  const handle = createApi(store, { corsOrigin: process.env.CORS_ORIGIN || '', senpaiCode: process.env.SENPAI_CODE || '' });
   return handle(req, { ip: context && context.ip });
 };
 

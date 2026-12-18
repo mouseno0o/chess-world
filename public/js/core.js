@@ -149,7 +149,7 @@
   // ------------------------------------------------------------ profile store
   const START = 100;
   const RATING_EPOCH = 2; // must match the servers: a new number resets ratings, peaks, puzzles solved and skins
-  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true };
+  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true, bg: 'none', killFx: true };
   function defaultProfile(username) {
     return {
       v: 1, username: username || null, ratingEpoch: RATING_EPOCH,
@@ -268,6 +268,7 @@
   function serverToProfile(u, prev) {
     const p = normalize({
       username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history, ratingEpoch: u.ratingEpoch,
+      universe: !!u.universe, senpai: !!u.senpai, tags: Array.isArray(u.tags) ? u.tags : [],
       puzzlesSolved: u.puzzlesSolved, recent: u.recent, progress: Object.assign({}, prev ? prev.progress : {}, u.progress || {}),
     });
     // achievements are only ever earned, never lost: keep the union of both sides
@@ -323,9 +324,9 @@
   };
 
   CW.auth = {
-    async register(username, password) {
+    async register(username, password, code) {
       const guest = store.profile;
-      const d = await CW.api.req('/api/register', { body: { username, password, progress: payload(guest) } });
+      const d = await CW.api.req('/api/register', { body: Object.assign({ username, password, progress: payload(guest) }, code ? { code } : {}) });
       this._start(d);
     },
     async login(username, password) {
@@ -364,6 +365,7 @@
     peak() { const p = store.profile; return p ? Math.max(p.peaks.bots || 0, p.peaks.online || 0) : 0; },
     solved() { return store.profile ? store.profile.puzzlesSolved || 0 : 0; },
     unlocked(skin) {
+      if (skin.universe) return CW.universe.has();
       if (skin.achievement) return !!(store.profile && store.profile.progress.achievements[skin.achievement]);
       return skin.puzzles ? this.solved() >= skin.puzzles : skin.unlock <= this.peak();
     },
@@ -371,7 +373,7 @@
     next() { return Pieces.SKINS.find(s => !s.puzzles && !s.achievement && s.unlock > this.peak()) || null; },
     nextPuzzle() { return Pieces.SKINS.find(s => s.puzzles && s.puzzles > this.solved()) || null; },
     checkUnlocks(beforeIds) {
-      const fresh = Pieces.SKINS.filter(s => !beforeIds.includes(s.id) && this.unlocked(s));
+      const fresh = Pieces.SKINS.filter(s => !s.universe && !beforeIds.includes(s.id) && this.unlocked(s));
       if (!fresh.length) return;
       const now = this.peak();
       setTimeout(() => {
@@ -388,6 +390,42 @@
         });
       }, 900);
     },
+  };
+
+  // ------------------------------------------------------------ Universe (premium membership; see js/universe.js)
+  CW.universe = {
+    /** Universe perks are for signed-in members (and senpai); the server decides who is one */
+    has() { const p = store.profile; return !!(store.session && p && (p.universe || p.senpai)); },
+    senpai() { const p = store.profile; return !!(store.session && p && p.senpai); },
+    /** explain the perk and point to the Universe page */
+    upsell(what) {
+      CW.modal({
+        title: '🌌 ' + what + ' is a Universe perk',
+        body: h('div', null, h('p', null, 'Universe members get animated skins, kill animations, backgrounds, free chat, custom rounds and a Universe name tag.'),
+          h('p', { class: 'muted small' }, 'See what is included and how to get it on the Universe page.')),
+        actions: [{ label: 'Not now' }, { label: 'See Universe', cls: 'btn-primary', onClick: () => CW.go('#/universe') }],
+      });
+    },
+  };
+  /** the skin / board / background to actually use: Universe ones fall back when you are not a member */
+  CW.look = {
+    skin() { const id = store.settings().skin, sk = Pieces.SKINS.find(x => x.id === id); return sk && CW.skins.unlocked(sk) ? id : 'classic'; },
+    board() { const id = store.settings().board, b = Pieces.BOARDS.find(x => x.id === id); return b && (!b.universe || CW.universe.has()) ? id : 'meadow'; },
+    killFx() { return CW.universe.has() && store.settings().killFx !== false; },
+  };
+  CW.BACKGROUNDS = [['none', 'None'], ['nebula', 'Nebula'], ['aurora', 'Aurora'], ['ocean', 'Deep ocean'], ['sunset', 'Sunset'], ['ember', 'Embers'], ['sakura', 'Sakura night']];
+  CW.applyBackground = function () {
+    const bg = store.profile && CW.universe.has() ? store.settings().bg : 'none';
+    for (const c of [...document.body.classList]) if (c.startsWith('bg-')) document.body.classList.remove(c);
+    if (bg && bg !== 'none') document.body.classList.add('bg-' + bg);
+  };
+  document.addEventListener('cw:profile', () => CW.applyBackground());
+  document.addEventListener('cw:auth', () => CW.applyBackground());
+  /** name tags (senpai, Universe) shown next to a player's name */
+  CW.nameTags = function (tags) {
+    const list = (tags || []).filter(t => t === 'senpai' || t === 'universe');
+    if (!list.length) return null;
+    return h('span', { class: 'ntags' }, list.map(t => h('span', { class: 'ntag ' + t, title: t === 'senpai' ? 'Senpai: runs Chess World' : 'Universe member' }, t === 'senpai' ? '★ senpai' : '🌌 Universe')));
   };
 
   // ------------------------------------------------------------ achievements (each unlocks a skin)

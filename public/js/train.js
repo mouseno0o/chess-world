@@ -9,7 +9,7 @@
 
   function boardOpts(extra) {
     const s = store.settings();
-    return Object.assign({ skin: s.skin, theme: s.board, coords: s.coords, showDests: s.showDests, autoQueen: s.autoQueen, animate: s.animation }, extra || {});
+    return Object.assign({ skin: CW.look.skin(), theme: CW.look.board(), killFx: CW.look.killFx(), coords: s.coords, showDests: s.showDests, autoQueen: s.autoQueen, animate: s.animation }, extra || {});
   }
   function layout(view, sideNodes) {
     const boardEl = h('div');

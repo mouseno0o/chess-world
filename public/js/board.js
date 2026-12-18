@@ -167,10 +167,12 @@
         this._place(el, sq);
         newEls[sq] = el;
       }
-      // 3. captured / removed pieces
+      // 3. captured / removed pieces (with a kill animation when it was a capture and the option is on)
       for (const osq in oldEls) {
         const el = oldEls[osq];
-        if (animate) { el.classList.add('fade'); setTimeout(() => el.remove(), 220); } else el.remove();
+        const lm = opts.lastMove;
+        if (animate && this.opts.killFx && lm && next[lm[1]] && next[lm[1]][0] !== el.dataset.piece[0]) this._kill(el, osq, lm, next[lm[1]][1]);
+        else if (animate) { el.classList.add('fade'); setTimeout(() => el.remove(), 220); } else el.remove();
       }
       this.els = newEls;
       this.pieces = next;
@@ -179,6 +181,95 @@
       this.checkSq = opts.check || null;
       if (!opts.keepSelection) this.selected = null;
       this._paintSquares();
+    }
+
+    // ---------------------------------------------------------- kill animations (Universe perk)
+    /** The capturing piece attacks: pawns shoot, knights stomp, bishops slash, rooks smash, queens strike with lightning, kings punch. */
+    _kill(victim, vsq, lastMove, attacker) {
+      if (!this.fxLayer) {
+        this.fxLayer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        this.fxLayer.setAttribute('class', 'cwb-fx'); this.fxLayer.setAttribute('viewBox', '0 0 8 8');
+        this.el.appendChild(this.fxLayer);
+      }
+      const NS = 'http://www.w3.org/2000/svg', fx = this.fxLayer;
+      const mk = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); fx.appendChild(e); return e; };
+      const later = (ms, fn) => setTimeout(fn, ms);
+      const gone = (e, ms) => setTimeout(() => e.remove(), ms);
+      const [fx0, fy0] = this._xy(lastMove[0]), [vx0, vy0] = this._xy(vsq);
+      const ax = fx0 + 0.5, ay = fy0 + 0.5, vx = vx0 + 0.5, vy = vy0 + 0.5;
+      const dx = vx - ax, dy = vy - ay, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+      const hitColor = { p: '#ffd34d', n: '#c9a26b', b: '#bfe8ff', r: '#ff9d4d', q: '#b98cff', k: '#ffd700' }[attacker] || '#fff';
+      const burst = (n, color, spread, ms) => {
+        for (let i = 0; i < n; i++) {
+          const a = Math.random() * Math.PI * 2, d = spread * (0.5 + Math.random() * 0.7);
+          const c = mk('circle', { cx: vx, cy: vy, r: 0.05 + Math.random() * 0.05, fill: color });
+          c.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${Math.cos(a) * d}px,${Math.sin(a) * d}px)`, opacity: 0 }], { duration: ms, easing: 'cubic-bezier(.2,.7,.4,1)', fill: 'forwards' });
+          gone(c, ms);
+        }
+      };
+      const ring = (color, r1, ms, w) => {
+        const c = mk('circle', { cx: vx, cy: vy, r: 0.1, fill: 'none', stroke: color, 'stroke-width': w || 0.08 });
+        c.animate([{ r: 0.1, opacity: 1 }, { r: r1, opacity: 0 }], { duration: ms, easing: 'ease-out', fill: 'forwards' });
+        gone(c, ms);
+      };
+      // how the victim goes down
+      const die = (kind, delay) => later(delay, () => {
+        victim.classList.add('no-anim', 'killed', 'kill-' + kind);
+        victim.style.setProperty('--kx', (ux * 40).toFixed(0) + '%'); victim.style.setProperty('--ky', (uy * 40).toFixed(0) + '%');
+        setTimeout(() => victim.remove(), 700);
+      });
+      victim.style.zIndex = 3;
+      let hitAt = 160;
+      if (attacker === 'p') {
+        // muzzle flash, then a bullet from the pawn's square
+        const flash = mk('circle', { cx: ax + ux * 0.3, cy: ay + uy * 0.3, r: 0.22, fill: '#fff3b0' });
+        flash.animate([{ opacity: 1, r: 0.05 }, { opacity: 0, r: 0.3 }], { duration: 160, fill: 'forwards' }); gone(flash, 160);
+        const b = mk('line', { x1: ax, y1: ay, x2: ax + ux * 0.4, y2: ay + uy * 0.4, stroke: '#ffe27a', 'stroke-width': 0.13, 'stroke-linecap': 'round', filter: 'drop-shadow(0 0 .06px #ff9d00)' });
+        b.animate([{ transform: 'translate(0,0)' }, { transform: `translate(${dx - ux * 0.4}px,${dy - uy * 0.4}px)` }], { duration: 140, easing: 'linear', fill: 'forwards' }); gone(b, 130);
+        hitAt = 140; die('shot', hitAt); later(hitAt, () => { burst(10, '#ffb347', 0.6, 420); ring('#fff3b0', 0.45, 260, 0.06); });
+      } else if (attacker === 'n') {
+        hitAt = 190; die('stomp', hitAt);
+        later(hitAt, () => { ring('#e6cfa6', 0.7, 420, 0.12); ring('#fff', 0.45, 300, 0.05); burst(14, '#c9a26b', 0.7, 520); this._shake(90); });
+      } else if (attacker === 'b') {
+        hitAt = 170; die('slash', hitAt);
+        later(hitAt, () => {
+          for (const [k, off] of [[0, 0], [1, 0.16]]) {
+            const l = mk('line', { x1: vx - 0.45, y1: vy - 0.45 + off, x2: vx + 0.45, y2: vy + 0.45 + off, stroke: '#eaf7ff', 'stroke-width': 0.07, 'stroke-linecap': 'round', 'stroke-dasharray': 1.3, 'stroke-dashoffset': 1.3 });
+            l.animate([{ strokeDashoffset: 1.3, opacity: 1 }, { strokeDashoffset: 0, opacity: 1, offset: 0.5 }, { strokeDashoffset: 0, opacity: 0 }], { duration: 380, delay: k * 90, fill: 'forwards' });
+            gone(l, 480 + k * 90);
+          }
+          burst(8, '#bfe8ff', 0.5, 400);
+        });
+      } else if (attacker === 'r') {
+        hitAt = 200; die('smash', hitAt);
+        later(hitAt, () => {
+          for (let i = 0; i < 5; i++) {
+            const a = i / 5 * Math.PI * 2 + Math.random() * 0.4;
+            const l = mk('path', { d: `M${vx} ${vy} L${vx + Math.cos(a) * 0.25} ${vy + Math.sin(a) * 0.22} L${vx + Math.cos(a + 0.2) * 0.48} ${vy + Math.sin(a + 0.2) * 0.46}`, stroke: '#3a2a1a', 'stroke-width': 0.04, fill: 'none', opacity: 0.8 });
+            l.animate([{ opacity: 0.85 }, { opacity: 0 }], { duration: 700, delay: 200, fill: 'forwards' }); gone(l, 900);
+          }
+          ring('#ff9d4d', 0.6, 380, 0.1); burst(16, '#8d6e4f', 0.75, 560); this._shake(140);
+        });
+      } else if (attacker === 'q') {
+        // lightning from the queen
+        const pts = []; const n = 7;
+        for (let i = 0; i <= n; i++) { const t = i / n, j = i === 0 || i === n ? 0 : (Math.random() - 0.5) * 0.5; pts.push(`${(ax + dx * t - uy * j).toFixed(2)} ${(ay + dy * t + ux * j).toFixed(2)}`); }
+        const bolt = mk('polyline', { points: pts.join(' '), fill: 'none', stroke: '#e6d4ff', 'stroke-width': 0.08, 'stroke-linejoin': 'round', filter: 'drop-shadow(0 0 .08px #b98cff)' });
+        const glow = mk('polyline', { points: pts.join(' '), fill: 'none', stroke: '#b98cff', 'stroke-width': 0.22, opacity: 0.45, 'stroke-linejoin': 'round' });
+        for (const e of [bolt, glow]) { e.animate([{ opacity: 1 }, { opacity: 0.2 }, { opacity: 1 }, { opacity: 0 }], { duration: 360, fill: 'forwards' }); gone(e, 360); }
+        hitAt = 60; die('zap', hitAt); later(hitAt, () => { ring('#d9c2ff', 0.65, 380, 0.08); burst(12, '#b98cff', 0.6, 460); });
+      } else {
+        hitAt = 170; die('shot', hitAt);
+        later(hitAt, () => {
+          const star = mk('path', { d: `M${vx} ${vy - 0.42} L${vx + 0.1} ${vy - 0.1} L${vx + 0.42} ${vy} L${vx + 0.1} ${vy + 0.1} L${vx} ${vy + 0.42} L${vx - 0.1} ${vy + 0.1} L${vx - 0.42} ${vy} L${vx - 0.1} ${vy - 0.1}Z`, fill: hitColor });
+          star.animate([{ transform: 'scale(.2)', opacity: 1, transformOrigin: `${vx}px ${vy}px` }, { transform: 'scale(1.2)', opacity: 0, transformOrigin: `${vx}px ${vy}px` }], { duration: 380, fill: 'forwards' }); gone(star, 380);
+          burst(10, hitColor, 0.6, 450); this._shake(100);
+        });
+      }
+    }
+    _shake(ms) {
+      if (!this.el.animate) return;
+      this.el.animate([{ transform: 'translate(0,0)' }, { transform: 'translate(-3px,2px)' }, { transform: 'translate(3px,-2px)' }, { transform: 'translate(-2px,-1px)' }, { transform: 'translate(0,0)' }], { duration: ms * 2, easing: 'ease-out' });
     }
 
     setMarks(marks) { this.marks = marks || {}; this._paintSquares(); }

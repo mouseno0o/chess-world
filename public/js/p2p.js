@@ -548,7 +548,7 @@
       try {
         const d = await unpack(text);
         if (d.t !== 'i' || typeof d.s !== 'string') throw new Error('This is not an invite code.');
-        if (!TCS().includes(d.tc)) throw new Error('This invite has an unknown time control.');
+        if (!TCS().includes(d.tc) && !Universe.parseTc(d.tc, null, true)) throw new Error('This invite has an unknown time control.');
         this.inviteSdp = d.s;
         this.tc = d.tc;
         this.info = { host: cleanName(d.n), hostRating: cleanRating(d.r), tc: d.tc, color: ['white', 'black'].includes(d.color) ? d.color : 'random', rated: d.rated === true };
@@ -684,7 +684,8 @@
   CW.route('host', (view, parts, q) => {
     if (CW.p2p.active()) return mountSession(view, CW.p2p.current);
     if (!CW.p2p.supported()) return unsupported(view);
-    let tc = TCS().includes(q.tc) ? q.tc : (CW.LS.get('cw_tc') || '10+0');
+    // custom rounds (any clock) are a Universe perk for the host
+    let tc = TCS().includes(q.tc) || (q.tc && CW.universe.has() && Universe.parseTc(q.tc, null, true)) ? q.tc : (CW.LS.get('cw_tc') || '10+0');
     let color = 'random';
     let rated = !!store.session;
     let mode = CW.api.online === false || q.mode === 'codes' ? 'codes' : 'server';
@@ -704,6 +705,7 @@
       box.innerHTML = '';
       const g = h('div', { class: 'tc-grid' });
       (CW.TCS || []).forEach(([t, k]) => g.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; render(); } }, t, h('small', null, k))));
+      g.appendChild(CW.customTcBtn(tc, t => { tc = t; render(); }));
       const cp = h('div', { class: 'color-pick' });
       [['white', '♔', 'White'], ['random', '⚄', 'Random'], ['black', '♚', 'Black']].forEach(([c, icon, l]) => cp.appendChild(h('button', { class: c === color ? 'on' : '', onclick: () => { color = c; render(); } }, icon, h('small', null, l))));
       const how = h('div', { class: 'color-pick' });

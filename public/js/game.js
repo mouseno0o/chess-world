@@ -27,10 +27,11 @@
     el.avatar = h('div', { class: 'avatar' });
     el.name = h('span', { class: 'pname' });
     el.rating = h('span', { class: 'prating' });
+    el.tags = h('span');
     el.captured = h('div', { class: 'captured' });
     el.extra = h('span', { class: 'thinking' });
     el.clock = h('div', { class: 'clock hidden' });
-    el.root = h('div', { class: 'pbar' }, el.avatar, h('div', { class: 'pinfo' }, h('div', { class: 'row', style: { gap: '4px' } }, el.name, el.rating, el.extra), el.captured), el.clock);
+    el.root = h('div', { class: 'pbar' }, el.avatar, h('div', { class: 'pinfo' }, h('div', { class: 'row', style: { gap: '4px' } }, el.name, el.tags, el.rating, el.extra), el.captured), el.clock);
     return el;
   }
 
@@ -89,7 +90,7 @@
       container.appendChild(this.root);
 
       this.board = new ChessBoard(this.boardEl, {
-        orientation: cfg.orientation || 'w', skin: s.skin, theme: s.board, coords: s.coords, showDests: s.showDests,
+        orientation: cfg.orientation || 'w', skin: CW.look.skin(), theme: CW.look.board(), killFx: CW.look.killFx(), coords: s.coords, showDests: s.showDests,
         autoQueen: s.autoQueen, animate: s.animation,
         movable: () => (this.viewPly === null && !this.over && this.cfg.movable && this.cfg.movable(this.chess.turnColor())) ? this.chess.turnColor() : null,
         dests: sq => this._dests(sq),
@@ -109,7 +110,7 @@
         else if (e.key === 'f') this.flip();
       };
       document.addEventListener('keydown', this._key);
-      this._settings = () => { const st = store.settings(); this.board.setSkin(st.skin); this.board.setTheme(st.board); this.board.opts.autoQueen = st.autoQueen; this.board.opts.showDests = st.showDests; this.setPlayers(this.players); };
+      this._settings = () => { const st = store.settings(); this.board.setSkin(CW.look.skin()); this.board.setTheme(CW.look.board()); this.board.opts.killFx = CW.look.killFx(); this.board.opts.autoQueen = st.autoQueen; this.board.opts.showDests = st.showDests; this.setPlayers(this.players); };
       document.addEventListener('cw:profile', this._settings);
       this._timer = setInterval(() => this._tickClocks(), 100);
     }
@@ -131,6 +132,7 @@
         bar.avatar.style.color = c === 'w' ? '#222' : '#eee';
         bar.name.textContent = pl.name || (c === 'w' ? 'White' : 'Black');
         bar.rating.textContent = pl.rating ? `(${pl.rating})` : '';
+        bar.tags.innerHTML = ''; const nt = CW.nameTags(pl.tags); if (nt) bar.tags.appendChild(nt);
         bar.color = c;
       };
       fill(this.top, o === 'w' ? 'b' : 'w');
@@ -407,7 +409,7 @@
     side.appendChild(h('div', { style: { marginTop: '10px' } }, ratedBadge, ' ', tc ? h('span', { class: 'badge blue' }, '⏱ ' + o.tc) : null));
 
     const gv = new GameView(container, { coach: 'live',
-      startFen: saved ? saved.startFen : undefined,
+      startFen: saved ? saved.startFen : (o.fen || undefined),
       moves: saved ? saved.moves : [],
       orientation: color,
       players: color === 'w' ? { w: me, b: them } : { w: them, b: me },
@@ -595,7 +597,7 @@
     flipToggle.addEventListener('change', () => { autoFlip = flipToggle.checked; store.setSetting('autoFlip', autoFlip); if (autoFlip) gv.board.setOrientation(gv.turn()), gv.setPlayers(gv.players); });
     const side = h('div', { class: 'card' }, h('div', { class: 'row' }, h('span', { style: { fontSize: '1.6rem' } }, '👥'), h('div', null, h('b', null, 'Pass & Play'), h('div', { class: 'muted small' }, 'Offline — two players share this device.'))),
       h('label', { class: 'switch', style: { marginTop: '8px' } }, h('span', null, 'Flip board after each move'), flipToggle));
-    const gv = new GameView(container, { coach: 'live',
+    const gv = new GameView(container, { coach: 'live', startFen: o.fen || undefined,
       orientation: 'w', players: { w: { name: o.white || 'White' }, b: { name: o.black || 'Black' } },
       movable: () => !ended, clock, side,
       onUserMove: mv => {
@@ -614,12 +616,12 @@
       gv.setStatus(`<b>${rt.title}</b> <span class="muted">· ${CW.esc(reason)}</span>`);
       CW.sound.play('end');
       controls();
-      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + '&t=' + Date.now()) }], [gv.coachSummary('w'), gv.coachSummary('b')]);
+      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + (o.fen ? '&fen=' + encodeURIComponent(o.fen) : '') + '&t=' + Date.now()) }], [gv.coachSummary('w'), gv.coachSummary('b')]);
     }
     function controls() {
       const c = gv.controls; c.innerHTML = '';
       if (ended) {
-        c.appendChild(btn('Play again', 'btn-primary', () => CW.go('#/local?tc=' + (o.tc || 'none') + '&t=' + Date.now())));
+        c.appendChild(btn('Play again', 'btn-primary', () => CW.go('#/local?tc=' + (o.tc || 'none') + (o.fen ? '&fen=' + encodeURIComponent(o.fen) : '') + '&t=' + Date.now())));
         c.appendChild(btn('Analyze', '', () => CW.openAnalysis(gv.startFen, gv.uciMoves(), 'w')));
         return;
       }
@@ -754,11 +756,19 @@
     const chatCard = h('div', { class: 'card' }, h('h3', null, 'Chat'), chatLog,
       h('div', { class: 'chips' }, ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 'Thanks!', 'Good game!', 'Well played!', 'Rematch?'].map((t, i) =>
         h('button', { class: 'chip', onclick: () => T.act('chat', { i }).catch(e => CW.toast(e.message, 'bad')) }, t))));
+    // free chat: a Universe perk, checked by the server (hosted matches keep the quick phrases)
+    if (!p2p) {
+      if (CW.universe.has()) {
+        const inp = h('input', { type: 'text', maxlength: 140, placeholder: 'Type a message…', autocomplete: 'off' });
+        const send = () => { const text = inp.value.trim(); if (!text) return; inp.value = ''; T.act('chat', { text }).catch(e => CW.toast(e.message, 'bad')); };
+        chatCard.appendChild(h('form', { class: 'chat-free', onsubmit: e => { e.preventDefault(); send(); } }, inp, h('button', { class: 'btn btn-sm btn-primary', type: 'submit' }, 'Send')));
+      } else chatCard.appendChild(h('div', { class: 'muted small', style: { marginTop: '8px' } }, '💬 Type your own messages with ', h('a', { href: '#/universe' }, 'Universe'), '.'));
+    }
 
     function players(s) {
       return {
-        w: { name: s.white.name + (s.white.guest ? '' : ''), rating: s.white.rating, avatar: s.you === 'w' ? '🙂' : '🌐' },
-        b: { name: s.black.name, rating: s.black.rating, avatar: s.you === 'b' ? '🙂' : '🌐' },
+        w: { name: s.white.name, rating: s.white.rating, tags: s.white.tags, avatar: s.you === 'w' ? '🙂' : '🌐' },
+        b: { name: s.black.name, rating: s.black.rating, tags: s.black.tags, avatar: s.you === 'b' ? '🙂' : '🌐' },
       };
     }
 

@@ -1,8 +1,8 @@
 /* Chess World service worker — caches the app so it works offline. */
-const VERSION = 'cw-v13';
+const VERSION = 'cw-v14';
 const ASSETS = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/style.css',
-  'js/chess.js', 'js/ai.js', 'js/ai-worker.js', 'js/pieces.js', 'js/board.js', 'js/lessons.js', 'js/puzzles.js',
+  'js/chess.js', 'js/ai.js', 'js/ai-worker.js', 'js/universe.js', 'js/pieces.js', 'js/board.js', 'js/lessons.js', 'js/puzzles.js',
   'js/core.js', 'js/game.js', 'js/views.js', 'js/train.js', 'js/conquest.js', 'js/conquest-map.js', 'js/conquest-ui.js', 'js/p2p.js', 'js/main.js',
   'img/icon.svg', 'img/icon-192.png', 'img/icon-512.png',
 ];

@@ -3,6 +3,7 @@
   'use strict';
   const { store } = CW;
   store.load();
+  CW.applyBackground();
 
   function updateConn() {
     const on = CW.api.online;

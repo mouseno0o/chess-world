@@ -98,7 +98,7 @@ const BOT_LEVELS = {
     const np = players.length;
     const s = {
       players: players.map((p, i) => ({ id: p.id || 'p' + i, name: p.name || COLORS[i].name, bot: p.bot || false, color: i, cards: [], out: false, left: false })),
-      owner: Array(N).fill(-1), armies: Array(N).fill(0), deal: opts.deal === 'random' ? 'random' : 'claim',
+      owner: Array(N).fill(-1), armies: Array(N).fill(0), deal: opts.deal === 'claim' ? 'claim' : 'random',
       turn: Math.floor(rng() * np), first: 0, phase: 'setup', pool: 0, setup: [],
       deck: [], discard: [], trades: 0, conquered: false, occupy: null, winner: null, round: 1, seq: 0, log: [], lastAttack: null,
     };
@@ -620,7 +620,7 @@ const BOT_LEVELS = {
     o = o || {};
     const max = Math.max(2, Math.min(6, Math.floor(o.max) || 4));
     const bots = ['easy', 'normal', 'hard'].includes(o.bots) ? o.bots : null;
-    const deal = o.deal === 'random' ? 'random' : 'claim';
+    const deal = o.deal === 'claim' ? 'claim' : 'random';
     return { code, max, bots, deal, status: 'waiting', seats: [{ id: who.id, name: who.name }], state: null, deadline: 0, turnKey: '', strikes: {}, at: Date.now(), created: Date.now() };
   }
   const seatOf = (room, id) => room.seats.findIndex(x => x.id === id);
@@ -707,7 +707,7 @@ const BOT_LEVELS = {
   }
   function roomView(room, who, sinceSeq) {
     const me = seatOf(room, who.id);
-    const r = { code: room.code, max: room.max, bots: room.bots, deal: room.deal || 'claim', status: room.status, me, deadline: room.deadline,
+    const r = { code: room.code, max: room.max, bots: room.bots, deal: room.deal || 'random', status: room.status, me, deadline: room.deadline,
       seats: room.seats.map(x => ({ name: x.name })) };
     const changed = room.state && String(room.state.seq) !== String(sinceSeq);
     return { room: r, state: changed ? view(room.state, me) : null };

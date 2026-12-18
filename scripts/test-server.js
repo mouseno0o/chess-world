@@ -6,7 +6,7 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const PORT = 3900 + Math.floor(Math.random() * 90);
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-test-'));
 const base = `http://127.0.0.1:${PORT}`;
-const srv = spawn(process.execPath, [path.join(__dirname, '..', NETLIFY ? 'scripts/netlify-local.mjs' : 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, BLOBS_DIR: DATA, HOST: '127.0.0.1' }), stdio: 'pipe' });
+const srv = spawn(process.execPath, [path.join(__dirname, '..', NETLIFY ? 'scripts/netlify-local.mjs' : 'server.js')], { env: Object.assign({}, process.env, { PORT, DATA_DIR: DATA, BLOBS_DIR: DATA, HOST: '127.0.0.1', SENPAI_CODE: 'test-senpai' }), stdio: 'pipe' });
 let failures = 0;
 const ok = (cond, msg) => { if (cond) console.log('  ✓', msg); else { failures++; console.log('  ✗', msg); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -128,13 +128,43 @@ function stream(token) {
   await api(`/api/game/${acc.game.id}/resign`, {}, ga.token);
   const rs = (await api('/api/game/' + acc.game.id, null, ga.token)).game; ok(rs.result === '0-1' && rs.reason === 'resignation', 'resignation');
 
+  // Universe: senpai (mouseno0o) gives it out; it unlocks free chat and custom clocks
+  {
+    ok((await api('/api/register', { username: 'mouseno0o', password: 'secret9' })).status === 403, 'senpai name is reserved');
+    const sp = await api('/api/register', { username: 'mouseno0o', password: 'secret9', code: 'test-senpai' });
+    ok(sp.user && sp.user.senpai && sp.user.universe && sp.user.tags.includes('senpai'), 'senpai registers with the setup code and has Universe');
+    ok((await api('/api/universe/grant', { username: 'Bob' }, a.token)).status === 403, 'only senpai can give Universe');
+    const plain = await api('/api/challenge', { tc: '7+4' }, a.token);
+    ok((await api('/api/challenge/' + plain.code, null, b.token)).tc === '10+0', 'custom clock needs Universe');
+    await api('/api/challenge/' + plain.code + '/cancel', {}, a.token);
+    const gr = await api('/api/universe/grant', { username: 'alice' }, sp.token);
+    ok(gr.universe === true && gr.username === 'Alice', 'senpai gives Alice Universe');
+    const me = (await api('/api/me', null, a.token)).user;
+    ok(me.universe && me.tags.includes('universe') && !me.tags.includes('senpai'), 'Alice has the Universe tag');
+    ok((await api('/api/universe/members', null, sp.token)).members.some(x => x.username === 'Alice'), 'senpai sees the member list');
+    const cu = await api('/api/challenge', { tc: '7+4' }, a.token);
+    ok((await api('/api/challenge/' + cu.code, null, b.token)).tc === '7+4', 'Universe custom clock');
+    const ug = await api(`/api/challenge/${cu.code}/accept`, {}, b.token);
+    ok(ug.game && ug.game.tc === '7+4' && ug.game.clocks.w === 7 * 60000, 'custom-clock game starts');
+    const gid = ug.game.id;
+    ok((await api(`/api/game/${gid}/chat`, { text: 'hi' }, b.token)).status === 403, 'free chat needs Universe');
+    await api(`/api/game/${gid}/chat`, { text: '  gl\u0007 hf <b>!</b>  ' }, a.token);
+    const gv = (await api('/api/game/' + gid, null, a.token)).game;
+    const last = gv.chat[gv.chat.length - 1];
+    ok(last && last.free && last.text === 'gl hf <b>!</b>', 'Universe free chat (cleaned, shown as text)');
+    ok([gv.white, gv.black].some(p => p.tags && p.tags.includes('universe')), 'game shows the Universe tag');
+    await api(`/api/game/${gid}/resign`, {}, a.token);
+    const rv = await api('/api/universe/grant', { username: 'alice', on: false }, sp.token);
+    ok(rv.universe === false, 'senpai can take Universe back');
+  }
+
   // World Conquest rooms
   {
     const C = require('../public/js/conquest.js');
     const qa = await api('/api/guest', {}), qb = await api('/api/guest', {});
     const classic = await api('/api/conquest/create', { max: 2, bots: 'easy' }, qa.token);
     const cst = await api('/api/conquest/start', { code: classic.code }, qa.token);
-    ok(cst.state && cst.state.owner.filter(o => o >= 0).length <= 1 && cst.room.deal === 'claim', 'classic room starts with an empty map to claim'); // the bot may have claimed first
+    ok(cst.state && cst.state.owner.every(o => o >= 0) && cst.room.deal === 'random', 'rooms deal territories out at random');
     await api('/api/conquest/leave', { code: classic.code }, qa.token);
     const made = await api('/api/conquest/create', { max: 3, bots: 'easy', deal: 'random' }, qa.token);
     ok(/^[A-Z0-9]{5}$/.test(made.code || ''), 'conquest room created');

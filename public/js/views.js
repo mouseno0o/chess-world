@@ -4,6 +4,49 @@
   const { h, store, btn } = CW;
   const TCS = [['1+0', 'Bullet'], ['3+0', 'Blitz'], ['3+2', 'Blitz'], ['5+0', 'Blitz'], ['10+0', 'Rapid'], ['10+5', 'Rapid'], ['15+10', 'Rapid'], ['30+0', 'Classical'], ['2+1', 'Bullet']];
   CW.TCS = TCS;
+  const isStdTc = t => TCS.some(x => x[0] === t);
+
+  // ------------------------------------------------------------ custom rounds (Universe perk)
+  /** pick any clock: 1-180 minutes plus a 0-60 s increment */
+  CW.customTcModal = function (cur, onPick) {
+    const [m0, i0] = /^\d+\+\d+$/.test(cur || '') ? cur.split('+') : ['7', '3'];
+    const mi = h('input', { type: 'number', min: 1, max: 180, value: m0, inputmode: 'numeric' }), ii = h('input', { type: 'number', min: 0, max: 60, value: i0, inputmode: 'numeric' });
+    CW.modal({
+      title: '⏱ Custom round',
+      body: h('div', null, h('p', { class: 'muted small' }, 'Any clock you like: 1–180 minutes for each player, plus 0–60 seconds added after every move.'),
+        h('div', { class: 'grid grid-2' }, h('label', { class: 'field' }, h('span', null, 'Minutes'), mi), h('label', { class: 'field' }, h('span', null, 'Increment (seconds)'), ii))),
+      actions: [{ label: 'Cancel' }, { label: 'Use this clock', cls: 'btn-primary', onClick: () => {
+        const t = `${Math.round(+mi.value)}+${Math.round(+ii.value)}`;
+        if (!Universe.parseTc(t, null, true)) { CW.toast('Minutes 1–180, increment 0–60', 'bad'); return false; }
+        onPick(t);
+      } }],
+    });
+  };
+  /** a "Custom" button for a row of clock buttons (seg = small segmented style) */
+  CW.customTcBtn = function (cur, onPick, seg) {
+    const custom = cur && cur !== 'none' && !isStdTc(cur);
+    const click = () => { if (!CW.universe.has()) return CW.universe.upsell('Custom rounds'); CW.customTcModal(cur, onPick); };
+    if (seg) return h('button', { class: custom ? 'on' : '', onclick: click }, custom ? '⏱ ' + cur : '⏱ Custom');
+    return h('button', { class: 'tc-btn' + (custom ? ' on' : ''), onclick: click }, custom ? cur : '⏱', h('small', null, custom ? 'Custom' : 'Custom 🌌'));
+  };
+  /** set up a custom starting position (FEN) for offline games */
+  CW.customFenModal = function (cur, onPick) {
+    const ta = h('textarea', { rows: 3, spellcheck: 'false', placeholder: 'e.g. 4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', style: { width: '100%', fontFamily: 'monospace' } });
+    ta.value = cur || '';
+    const err = h('div', { class: 'small', style: { color: '#ff9a9a', minHeight: '18px' } });
+    CW.modal({
+      title: '♟ Custom starting position',
+      body: h('div', null, h('p', { class: 'muted small' }, 'Paste a position in FEN notation (you can copy one from the analysis board). Games from a custom position are always casual.'), ta, err),
+      actions: [{ label: 'Standard start', onClick: () => onPick(null) }, { label: 'Use position', cls: 'btn-primary', onClick: () => {
+        const fen = ta.value.trim().replace(/\s+/g, ' ');
+        try { const c = new ChessCore.Chess(fen); if (c.isGameOver()) throw new Error('That position is already over'); onPick(c.fen()); }
+        catch (e) { err.textContent = e.message || 'Not a valid position'; return false; }
+      } }],
+    });
+  };
+  CW.customFenBtn = function (cur, onPick) {
+    return btn(cur ? '♟ Custom position ✓' : '♟ Custom position', 'btn-sm' + (cur ? ' btn-primary' : ''), () => { if (!CW.universe.has()) return CW.universe.upsell('Custom positions'); CW.customFenModal(cur, onPick); });
+  };
 
   function knightSvg() {
     return '<svg viewBox="0 0 100 100" class="hero-knight"><path fill="#fff" d="M68 77 C70 62 72 46 66 33 C61 22 52 16 43 16.5 L39 8 L34.5 18.5 C27 23 21 33 16.5 44 C14.5 49 17 53.5 22 54 C28 54.5 31.5 50.5 36.5 50 C40.5 49.5 43.5 47 46 44 C44.5 55 37 64 34 77 Z M20 89 Q20 76 32 75 H68 Q80 76 80 89 Z"/></svg>';
@@ -88,7 +131,7 @@
           btn('Solve it', 'btn-primary', () => CW.go('#/puzzles/' + pz.id)))));
       view.appendChild(card);
       const c = new ChessCore.Chess(pz.fen); c.move(pz.moves[0]);
-      const b = new ChessBoard(mini, { orientation: c.turnColor(), skin: store.settings().skin, theme: store.settings().board, coords: false });
+      const b = new ChessBoard(mini, { orientation: c.turnColor(), skin: CW.look.skin(), theme: CW.look.board(), coords: false });
       b.setPosition(c.fen(), { animate: false, lastMove: [pz.moves[0].slice(0, 2), pz.moves[0].slice(2, 4)] });
     }
     const onStats = () => CW.render();
@@ -109,6 +152,7 @@
 
     // ONLINE card
     let tc = q.seek || CW.LS.get('cw_tc') || '5+0';
+    if (!isStdTc(tc)) tc = '5+0';
     let rated = q.rated != null ? q.rated === '1' : !store.isGuest();
     const onlineCard = h('div', { class: 'card' });
     grid.appendChild(onlineCard);
@@ -137,13 +181,15 @@
         const live = qn.seeking ? h('i', { class: 'tc-live seek', title: `${qn.seeking} waiting for an opponent` }, qn.seeking) : qn.playing ? h('i', { class: 'tc-live', title: `${qn.playing} playing` }, qn.playing) : null;
         grid.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; CW.LS.set('cw_tc', t); renderOnline(); } }, t, h('small', null, kind), live));
       });
+      grid.appendChild(CW.customTcBtn(tc, t => { tc = t; renderOnline(); }));
       onlineCard.appendChild(grid);
       const ratedSw = h('input', { type: 'checkbox' });
       ratedSw.checked = rated && !store.isGuest();
       ratedSw.disabled = store.isGuest();
       ratedSw.addEventListener('change', () => { rated = ratedSw.checked; });
       onlineCard.appendChild(h('label', { class: 'switch' }, h('span', null, 'Rated game', store.isGuest() ? h('span', { class: 'muted small' }, ' — sign in to play rated') : null), ratedSw));
-      onlineCard.appendChild(btn('Play ' + tc, 'btn-primary btn-lg btn-block', seek));
+      if (isStdTc(tc)) onlineCard.appendChild(btn('Play ' + tc, 'btn-primary btn-lg btn-block', seek));
+      else onlineCard.appendChild(h('div', { class: 'banner', style: { margin: '0' } }, `⏱ ${tc} is a custom round: challenge a friend or host a match to play it. Matchmaking uses the standard clocks.`));
       onlineCard.appendChild(h('div', { style: { height: '10px' } }));
       onlineCard.appendChild(btn('🔗 Challenge a friend', 'btn-block', () => challengeModal(tc, rated && !store.isGuest())));
       onlineCard.appendChild(h('div', { style: { height: '10px' } }));
@@ -183,7 +229,7 @@
       const gbox = h('div', { class: 'live-games' }, h('div', { class: 'muted small live-sub' }, 'Games in progress'));
       if (!(st.live || []).length) gbox.appendChild(h('div', { class: 'muted small' }, 'No games on the server right now.'));
       for (const g of st.live || []) {
-        const nm = p => h('span', null, p.name, p.rating ? h('span', { class: 'muted small' }, ` ${p.rating}`) : null);
+        const nm = p => h('span', null, p.name, CW.nameTags(p.tags), p.rating ? h('span', { class: 'muted small' }, ` ${p.rating}`) : null);
         gbox.appendChild(h('a', { class: 'live-game', href: '#/online/' + g.id, title: 'Watch this game' },
           h('span', { class: 'lg-p' }, h('i', { class: 'pc w' }), nm(g.white)), h('span', { class: 'muted small' }, 'vs'), h('span', { class: 'lg-p' }, h('i', { class: 'pc b' }), nm(g.black)),
           h('span', { class: 'spacer' }), h('span', { class: 'badge' }, g.tc), g.rated ? h('span', { class: 'badge gold' }, 'Rated') : null, h('span', { class: 'lg-watch' }, '👁 Watch')));
@@ -214,7 +260,7 @@
     const liveTimer = setInterval(() => { if (document.visibilityState === 'visible' && CW.api.online) CW.api.refreshStats(); }, 10000);
 
     // OFFLINE card
-    let ltc = 'none';
+    let ltc = 'none', lfen = null;
     const local = h('div', { class: 'card' });
     function renderLocal() {
       local.innerHTML = '';
@@ -223,9 +269,11 @@
       const g = h('div', { class: 'tc-grid' });
       [['none', 'No clock'], ['3+2', 'Blitz'], ['5+0', 'Blitz'], ['10+0', 'Rapid'], ['15+10', 'Rapid'], ['30+0', 'Classical']].forEach(([t, k]) =>
         g.appendChild(h('button', { class: 'tc-btn' + (t === ltc ? ' on' : ''), onclick: () => { ltc = t; renderLocal(); } }, t === 'none' ? '∞' : t, h('small', null, k))));
+      g.appendChild(CW.customTcBtn(ltc, t => { ltc = t; renderLocal(); }));
       local.appendChild(g);
+      local.appendChild(h('div', { style: { marginTop: '10px' } }, CW.customFenBtn(lfen, f => { lfen = f; renderLocal(); })));
       local.appendChild(h('div', { style: { height: '12px' } }));
-      local.appendChild(btn('Start game', 'btn-primary btn-lg btn-block', () => CW.go('#/local?tc=' + ltc + '&t=' + Date.now())));
+      local.appendChild(btn('Start game', 'btn-primary btn-lg btn-block', () => CW.go('#/local?tc=' + ltc + (lfen ? '&fen=' + encodeURIComponent(lfen) : '') + '&t=' + Date.now())));
     }
     renderLocal();
     grid.appendChild(local);
@@ -258,6 +306,7 @@
       body.appendChild(h('p', { class: 'muted' }, friend ? `${friend} gets your challenge on their Friends page.` : 'Create a private game and send the link to a friend.'));
       const g = h('div', { class: 'tc-grid' });
       TCS.forEach(([t, k]) => g.appendChild(h('button', { class: 'tc-btn' + (t === tc ? ' on' : ''), onclick: () => { tc = t; render(); } }, t, h('small', null, k))));
+      g.appendChild(CW.customTcBtn(tc, t => { tc = t; render(); }));
       body.appendChild(g);
       body.appendChild(h('div', { style: { height: '10px' } }));
       const cp = h('div', { class: 'color-pick' });
@@ -329,13 +378,13 @@
   });
 
   CW.route('online', (view, parts) => CW.startOnlineGame(view, parts[0]));
-  CW.route('local', (view, parts, q) => CW.startLocalGame(view, { tc: q.tc }));
+  CW.route('local', (view, parts, q) => CW.startLocalGame(view, { tc: q.tc, fen: q.fen && CW.universe.has() ? q.fen : null }));
 
   // ------------------------------------------------------------ BOTS
   CW.route('bots', view => {
     const p = store.profile;
     let sel = CW.LS.get('cw_lastbot') || ChessAI.BOTS[2].id;
-    let color = 'random', rated = true, tc = 'none';
+    let color = 'random', rated = true, tc = 'none', fen = null;
     view.appendChild(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Play vs Bots'), h('p', { class: 'muted' }, `Your bot rating: `, h('b', { class: 'gold' }, String(p.ratings.bots)), ' · Beat bots to raise it and unlock skins.'))));
     const layout = h('div', { class: 'game' });
     const list = h('div', { class: 'grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } });
@@ -362,18 +411,20 @@
       detail.appendChild(h('h3', { style: { marginTop: '14px' } }, 'Clock'));
       const seg = h('div', { class: 'seg' });
       [['none', 'None'], ['5+0', '5 min'], ['10+0', '10 min'], ['15+10', '15|10']].forEach(([t, l]) => seg.appendChild(h('button', { class: t === tc ? 'on' : '', onclick: () => { tc = t; render(); } }, l)));
+      seg.appendChild(CW.customTcBtn(['none', '5+0', '10+0', '15+10'].includes(tc) ? null : tc, t => { tc = t; render(); }, true));
       detail.appendChild(seg);
-      const sw = h('input', { type: 'checkbox' }); sw.checked = rated; sw.addEventListener('change', () => { rated = sw.checked; });
-      detail.appendChild(h('label', { class: 'switch', style: { marginTop: '8px' } }, h('span', null, 'Rated', h('div', { class: 'muted small' }, 'Hints & takebacks make a game casual')), sw));
+      detail.appendChild(h('div', { style: { marginTop: '8px' } }, CW.customFenBtn(fen, f => { fen = f; render(); })));
+      const sw = h('input', { type: 'checkbox' }); sw.checked = rated && !fen; sw.disabled = !!fen; sw.addEventListener('change', () => { rated = sw.checked; });
+      detail.appendChild(h('label', { class: 'switch', style: { marginTop: '8px' } }, h('span', null, 'Rated', h('div', { class: 'muted small' }, fen ? 'Custom positions are always casual' : 'Hints & takebacks make a game casual')), sw));
       detail.appendChild(h('div', { style: { height: '8px' } }));
       detail.appendChild(btn('Play ' + b.name, 'btn-primary btn-lg btn-block', () => {
         if (CW.savedBotGame()) CW.LS.del('cw_botgame:' + store.key());
-        CW.go(`#/bot/${b.id}?color=${color}&rated=${rated ? 1 : 0}&tc=${tc}&t=${Date.now()}`);
+        CW.go(`#/bot/${b.id}?color=${color}&rated=${rated && !fen ? 1 : 0}&tc=${tc}${fen ? '&fen=' + encodeURIComponent(fen) : ''}&t=${Date.now()}`);
       }));
     }
     render();
   });
-  CW.route('bot', (view, parts, q) => CW.startBotGame(view, { botId: parts[0], color: q.color, rated: q.rated !== '0', tc: q.tc, resume: q.resume === '1' }));
+  CW.route('bot', (view, parts, q) => CW.startBotGame(view, { botId: parts[0], color: q.color, rated: q.rated !== '0' && !q.fen, tc: q.tc, resume: q.resume === '1', fen: q.fen && CW.universe.has() ? q.fen : null }));
 
   // ------------------------------------------------------------ CLASSES
   CW.route('learn', view => {
@@ -420,7 +471,7 @@
         const tb = h('tbody');
         d.entries.forEach((e, i) => tb.appendChild(h('tr', { class: e.username.toLowerCase() === me ? 'me' : '' },
           h('td', { class: 'rank r' + (i + 1) }, i < 3 ? ['🥇', '🥈', '🥉'][i] : String(i + 1)),
-          h('td', null, h('b', null, e.username), h('div', { class: 'muted small' }, 'Peak ' + e.peak)),
+          h('td', null, h('b', null, e.username), CW.nameTags(e.tags), h('div', { class: 'muted small' }, 'Peak ' + e.peak)),
           h('td', { class: 'muted' }, String(e.games)),
           h('td', { class: 'rt' }, String(e.rating)))));
         tbl.appendChild(tb);
@@ -479,7 +530,7 @@
       const list = h('div', { class: 'friend-list' });
       data.friends.slice().sort((a, b) => (b.online - a.online) || a.username.localeCompare(b.username)).forEach(f => list.appendChild(h('div', { class: 'card friend-row' },
         h('div', { class: 'friend-avatar' + (f.online ? ' on' : '') }, f.username[0].toUpperCase()),
-        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'friend-name' }, f.username),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'friend-name' }, f.username, CW.nameTags(f.tags)),
           h('div', { class: 'muted small' }, (f.online ? '🟢 Online · ' : '') + `🌐 ${f.ratings.online} · 🤖 ${f.ratings.bots} · 🧩 ${f.ratings.puzzles}`)),
         btn('⚔️ Challenge', 'btn-sm btn-primary', () => challengeModal('10+0', true, f.username)),
         h('button', { class: 'x-btn', title: 'Remove friend', 'aria-label': 'Remove ' + f.username, onclick: async () => {
@@ -510,19 +561,25 @@
         const th = Pieces.BOARDS.find(b => b.id === s.board) || Pieces.BOARDS[0];
         [['w', 'k'], ['b', 'q'], ['w', 'n'], ['b', 'n'], ['w', 'q'], ['b', 'k']].forEach(([c, t], i) => prev.appendChild(h('div', { style: { backgroundImage: `url("${Pieces.pieceUrl(sk.id, c, t)}")`, backgroundColor: ((i + Math.floor(i / 3)) % 2) ? th.dark : th.light } })));
         const ach = sk.achievement && CW.achievements.byId[sk.achievement];
-        const badge = ach ? h('span', { class: 'badge ' + (un ? 'green' : 'blue') }, (un ? '✓ ' : '') + ach.icon + ' ' + ach.name)
+        const badge = sk.universe ? h('span', { class: 'badge ' + (un ? 'green' : 'blue') }, (un ? '✓ ' : '') + '🌌 Universe') : ach ? h('span', { class: 'badge ' + (un ? 'green' : 'blue') }, (un ? '✓ ' : '') + ach.icon + ' ' + ach.name)
           : sk.puzzles ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + '🧩 ' + sk.puzzles)
           : sk.unlock ? h('span', { class: 'badge ' + (un ? 'green' : 'gold') }, (un ? '✓ ' : '') + sk.unlock) : h('span', { class: 'badge green' }, 'Free');
         return h('div', { class: 'skin-card' + (s.skin === sk.id ? ' on' : '') + (un ? '' : ' locked') }, prev, un ? null : h('div', { class: 'lock' }, '🔒'),
           h('div', { class: 'row wrap' }, h('b', null, sk.name), h('span', { class: 'spacer' }), badge),
           h('div', { class: 'muted small' }, ach ? (un ? sk.desc : 'Unlock: ' + ach.desc) : sk.desc),
           un ? btn(s.skin === sk.id ? 'Equipped' : 'Equip', 'btn-sm ' + (s.skin === sk.id ? '' : 'btn-primary'), () => { store.setSetting('skin', sk.id); CW.sound.play('good'); render(); })
+            : sk.universe ? btn('🌌 Get Universe', 'btn-sm', () => CW.universe.upsell('This animated skin'))
             : ach ? h('div', { class: 'muted small' }, 'Earn it in any game vs a bot or online.')
             : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, sk.puzzles ? CW.skins.solved() / sk.puzzles * 100 : peak / sk.unlock * 100) + '%' } })));
       };
       const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
-      Pieces.SKINS.filter(sk => !sk.achievement).forEach(sk => grid.appendChild(card(sk)));
+      Pieces.SKINS.filter(sk => !sk.achievement && !sk.universe).forEach(sk => grid.appendChild(card(sk)));
       view.appendChild(grid);
+      view.appendChild(h('h2', { class: 'section-title' }, '🌌 Universe skins ', h('span', { class: 'muted small' }, 'animated')));
+      view.appendChild(h('p', { class: 'muted' }, CW.universe.has() ? 'Your Universe membership unlocks every animated skin.' : 'Animated piece sets for Universe members. ', CW.universe.has() ? null : h('a', { href: '#/universe' }, 'What is Universe?')));
+      const ug = h('div', { class: 'grid grid-4' });
+      Pieces.SKINS.filter(sk => sk.universe).forEach(sk => ug.appendChild(card(sk)));
+      view.appendChild(ug);
       const achSkins = Pieces.SKINS.filter(sk => sk.achievement);
       const earned = achSkins.filter(sk => CW.skins.unlocked(sk)).length;
       view.appendChild(h('h2', { class: 'section-title' }, `🏅 Achievement skins `, h('span', { class: 'muted small' }, `${earned} / ${achSkins.length} earned`)));
@@ -535,8 +592,10 @@
       Pieces.BOARDS.forEach(b => {
         const sw = h('div', { class: 'board-swatch' });
         for (let i = 0; i < 8; i++) sw.appendChild(h('div', { style: { background: (i + Math.floor(i / 4)) % 2 ? b.dark : b.light } }));
-        bg.appendChild(h('div', { class: 'skin-card' + (s.board === b.id ? ' on' : '') }, sw, h('b', null, b.name),
-          btn(s.board === b.id ? 'Selected' : 'Use', 'btn-sm ' + (s.board === b.id ? '' : 'btn-primary'), () => { store.setSetting('board', b.id); render(); })));
+        const locked = b.universe && !CW.universe.has();
+        bg.appendChild(h('div', { class: 'skin-card' + (s.board === b.id ? ' on' : '') + (locked ? ' locked' : '') }, sw, h('div', null, h('b', null, b.name), b.universe ? h('span', { class: 'uni-lock' }, '🌌 Universe') : null),
+          locked ? btn('🔒 Universe', 'btn-sm', () => CW.universe.upsell('This board'))
+            : btn(s.board === b.id ? 'Selected' : 'Use', 'btn-sm ' + (s.board === b.id ? '' : 'btn-primary'), () => { store.setSetting('board', b.id); render(); })));
       });
       view.appendChild(bg);
     }
@@ -552,7 +611,7 @@
       view.innerHTML = '';
       const p = store.profile;
       const guest = store.isGuest();
-      view.appendChild(h('div', { class: 'page-head' }, h('div', { class: 'row' }, h('div', { class: 'bot-avatar' }, guest ? '👤' : '😎'), h('div', null, h('h1', { style: { margin: 0 } }, store.displayName()), h('div', { class: 'muted small' }, guest ? 'Playing as a guest — progress is saved on this device' : 'Signed in · progress saved to your account'))),
+      view.appendChild(h('div', { class: 'page-head' }, h('div', { class: 'row' }, h('div', { class: 'bot-avatar' }, guest ? '👤' : '😎'), h('div', null, h('h1', { style: { margin: 0 } }, store.displayName(), ' ', guest ? null : CW.nameTags(store.profile.tags)), h('div', { class: 'muted small' }, guest ? 'Playing as a guest — progress is saved on this device' : 'Signed in · progress saved to your account'))),
         guest ? h('div', { class: 'btn-row' }, btn('Create account', 'btn-primary', () => CW.authModal('register')), btn('Sign in', '', () => CW.authModal('login')))
           : btn('Sign out', '', async () => { await CW.auth.logout(); CW.toast('Signed out'); render(); })));
       if (guest && CW.api.online === false) view.appendChild(h('div', { class: 'banner gold', style: { marginBottom: '14px' } }, 'Accounts need the Chess World server, which is not reachable right now (offline mode).'));
@@ -593,9 +652,19 @@
         i.addEventListener('change', () => { store.setSetting(k, i.checked); if (k === 'sound' && i.checked) CW.sound.play('good'); });
         set.appendChild(h('label', { class: 'switch' }, h('span', null, l), i));
       });
-      const boardSel = h('select', { onchange: e => store.setSetting('board', e.target.value) }, Pieces.BOARDS.map(b => h('option', { value: b.id, selected: s.board === b.id }, b.name)));
+      const boardSel = h('select', { onchange: e => store.setSetting('board', e.target.value) }, Pieces.BOARDS.filter(b => !b.universe || CW.universe.has()).map(b => h('option', { value: b.id, selected: s.board === b.id }, b.name + (b.universe ? ' 🌌' : ''))));
       set.appendChild(h('label', { class: 'switch' }, h('span', null, '🟩 Board theme'), h('div', { style: { width: '160px' } }, boardSel)));
       view.appendChild(set);
+      // Universe perks
+      const uni = CW.universe.has();
+      const uset = h('div', { class: 'card' }, h('h3', null, '🌌 Universe ', uni ? null : h('span', { class: 'uni-lock' }, 'members only')));
+      const bgSel = h('select', { disabled: !uni, onchange: e => { store.setSetting('bg', e.target.value); CW.applyBackground(); } }, CW.BACKGROUNDS.map(([id, l]) => h('option', { value: id, selected: (s.bg || 'none') === id }, l)));
+      uset.appendChild(h('label', { class: 'switch' }, h('span', null, '🌌 Page background'), h('div', { style: { width: '160px' } }, bgSel)));
+      const kf = h('input', { type: 'checkbox', disabled: !uni }); kf.checked = uni && s.killFx !== false;
+      kf.addEventListener('change', () => store.setSetting('killFx', kf.checked));
+      uset.appendChild(h('label', { class: 'switch' }, h('span', null, '💥 Kill animations', h('span', { class: 'muted small' }, ' — captures fight back')), kf));
+      if (!uni) uset.appendChild(h('div', { class: 'btn-row' }, btn('What is Universe?', 'btn-sm btn-primary', () => CW.go('#/universe'))));
+      view.appendChild(uset);
       view.appendChild(h('div', { class: 'card' }, h('h3', null, 'About'), h('p', { class: 'muted small' }, 'Chess World works on phones, tablets and computers. Add it to your home screen to use it like an app — it works offline for bots, pass & play, puzzles and classes.'),
         h('div', { class: 'btn-row' }, btn('Analysis board', '', () => CW.go('#/analysis')),
           guest ? btn('Reset guest progress', 'btn-danger', async () => { if (await CW.confirm('Reset progress?', 'This erases ratings, stats and lesson progress stored on this device.', 'Reset', 'btn-danger')) { CW.LS.del(store.key()); store.load(); render(); CW.toast('Progress reset'); } }) : null)));
@@ -604,6 +673,64 @@
     const re = () => render();
     document.addEventListener('cw:auth', re);
     return () => document.removeEventListener('cw:auth', re);
+  });
+
+  // ------------------------------------------------------------ UNIVERSE (premium membership)
+  CW.route('universe', view => {
+    let members = null, msg = '';
+    function render() {
+      view.innerHTML = '';
+      const on = CW.universe.has(), senpai = CW.universe.senpai();
+      view.appendChild(h('div', { class: 'uni-hero' + (on ? ' on' : '') },
+        h('div', { class: 'uni-stars' }),
+        h('div', { class: 'uni-hero-in' },
+          h('div', { class: 'uni-logo' }, '🌌'),
+          h('h1', null, 'Chess World ', h('span', { class: 'uni-word' }, 'Universe')),
+          h('p', null, on ? (senpai ? 'You are senpai: every Universe perk is yours, and you decide who else gets Universe.' : 'You are a Universe member. Thank you! Every perk below is unlocked.')
+            : 'The premium Chess World membership. Animated skins, kill animations, backgrounds, free chat, custom rounds and more.'),
+          on ? h('div', null, CW.nameTags(store.profile.tags)) : null)));
+      const grid = h('div', { class: 'grid grid-3 uni-perks' });
+      Universe.PERKS.forEach(p => grid.appendChild(h('div', { class: 'card uni-perk' }, h('div', { class: 'uni-pi' }, p.icon), h('h3', null, p.name), h('p', { class: 'muted small' }, p.desc))));
+      view.appendChild(grid);
+      if (!on) {
+        view.appendChild(h('div', { class: 'card uni-get' }, h('h2', null, 'How to get Universe'),
+          store.isGuest()
+            ? h('div', null, h('p', null, 'Universe belongs to your account, so first create an account or sign in.'), btn('Sign in or create an account', 'btn-primary', () => CW.authModal('register')))
+            : h('div', null, h('p', null, 'Universe is given out by senpai (', h('b', null, Universe.SENPAI), '), who runs Chess World. Message senpai with your username: ', h('b', null, store.displayName()), '.'),
+              h('p', { class: 'muted small' }, 'Once senpai has added you, sign out and back in (or reload) and the perks unlock.'))));
+      } else {
+        view.appendChild(h('div', { class: 'card' }, h('h2', null, 'Use your perks'), h('div', { class: 'btn-row' },
+          btn('✨ Animated skins', 'btn-primary', () => CW.go('#/skins')), btn('🌌 Background & kill animations', '', () => CW.go('#/profile')), btn('⏱ Custom round', '', () => CW.go('#/play')))));
+      }
+      if (senpai) {
+        const name = h('input', { type: 'text', placeholder: 'Username', maxlength: 20, autocapitalize: 'off', spellcheck: 'false' });
+        const act = async on => {
+          const u = name.value.trim(); if (!u) return;
+          try { const d = await CW.api.req('/api/universe/grant', { body: { username: u, on } }); msg = `${d.username} ${d.universe ? 'now has' : 'no longer has'} Universe.`; CW.toast(msg, 'good'); name.value = ''; await load(); }
+          catch (e) { CW.toast(e.message, 'bad'); }
+        };
+        const list = h('div', { class: 'uni-members' });
+        if (members == null) list.appendChild(h('p', { class: 'muted small' }, 'Loading members…'));
+        else if (!members.length) list.appendChild(h('p', { class: 'muted small' }, 'Nobody has Universe yet.'));
+        else members.slice().sort((a, b) => (b.since || 0) - (a.since || 0)).forEach(mb => list.appendChild(h('div', { class: 'row uni-member' },
+          h('b', null, mb.username), h('span', { class: 'muted small' }, mb.since ? ' since ' + new Date(mb.since).toLocaleDateString() : ''), h('span', { class: 'spacer' }),
+          btn('Remove', 'btn-sm btn-danger', async () => { if (await CW.confirm('Remove Universe?', `Take Universe away from ${mb.username}?`, 'Remove', 'btn-danger')) { name.value = mb.username; act(false); } }))));
+        view.appendChild(h('div', { class: 'card uni-admin' }, h('h2', null, '★ Senpai panel'),
+          h('p', { class: 'muted small' }, 'Give Universe to a player by their username, or take it back.'),
+          h('form', { class: 'copy-row', onsubmit: e => { e.preventDefault(); act(true); } }, name, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Give Universe')),
+          h('h3', { style: { marginTop: '16px' } }, `Members${members ? ' (' + members.length + ')' : ''}`), list));
+      }
+    }
+    async function load() {
+      if (!CW.universe.senpai()) return;
+      try { members = (await CW.api.req('/api/universe/members')).members; } catch (e) { members = []; CW.toast(e.message, 'bad'); }
+      render();
+    }
+    render();
+    if (CW.universe.senpai()) load();
+    const re = () => render();
+    document.addEventListener('cw:auth', re); document.addEventListener('cw:profile', re);
+    return () => { document.removeEventListener('cw:auth', re); document.removeEventListener('cw:profile', re); };
   });
 
   // ------------------------------------------------------------ AUTH MODAL
@@ -623,9 +750,13 @@
       const pass = h('input', { type: 'password', autocomplete: mode === 'login' ? 'current-password' : 'new-password', placeholder: 'Password' });
       const err = h('div', { class: 'small', style: { color: '#ff9a9a', minHeight: '20px' } });
       const submit = btn(mode === 'login' ? 'Sign in' : 'Create account', 'btn-primary btn-block btn-lg', go);
+      // the site owner's name is reserved: creating it needs the setup code (SENPAI_CODE on the server)
+      const code = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Owner setup code' });
+      const codeField = h('label', { class: 'field hidden' }, h('span', null, 'Owner setup code'), code);
+      if (mode === 'register') user.addEventListener('input', () => codeField.classList.toggle('hidden', !Universe.isSenpai(user.value.trim())));
       const form = h('form', { onsubmit: e => { e.preventDefault(); go(); } },
         h('label', { class: 'field' }, h('span', null, 'Username'), user),
-        h('label', { class: 'field' }, h('span', null, 'Password'), pass), err, submit);
+        h('label', { class: 'field' }, h('span', null, 'Password'), pass), codeField, err, submit);
       body.appendChild(form);
       if (mode === 'register') body.appendChild(h('p', { class: 'muted small', style: { marginTop: '10px' } }, 'Your current guest progress (ratings, lessons, skins) will be saved to the new account. 3–20 letters/numbers, password 6+ characters.'));
       setTimeout(() => user.focus(), 50);
@@ -634,7 +765,7 @@
         submit.disabled = true;
         try {
           if (mode === 'login') await CW.auth.login(user.value.trim(), pass.value);
-          else await CW.auth.register(user.value.trim(), pass.value);
+          else await CW.auth.register(user.value.trim(), pass.value, code.value);
           m.close();
           CW.toast(mode === 'login' ? `Welcome back, ${store.displayName()}!` : `Account created — welcome, ${store.displayName()}!`, 'good');
           CW.render();

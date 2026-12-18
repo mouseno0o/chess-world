@@ -94,7 +94,12 @@
     const nameG = sv('g', { class: 'cq-names' }, svg);
     const badgeG = sv('g', { class: 'cq-badges' }, svg);
     const fxG = sv('g', { class: 'cq-fx' }, svg);
-    const names = T.map(t => { const n = sv('text', { 'text-anchor': 'middle', class: 'cq-name' }, nameG); n.textContent = t.name; return n; });
+    // short map labels (the full name is in the hover tooltip and the side panel)
+    const SHORT = { 'Adriatic & Balkans': 'Balkans', 'Sahel & Guinea Coast': 'Sahel', 'Anatolia & Levant': 'Anatolia', 'Persia & Indus': 'Persia', 'Tibet & Xinjiang': 'Tibet',
+      'Western Frontier': 'Frontier', 'Eastern Seaboard': 'Seaboard', 'Caribbean Coast': 'Caribbean', 'Andean Highlands': 'Andes', 'Amazon Basin': 'Amazon', 'Southern Cone': 'S. Cone',
+      'Hudson Shield': 'Hudson', 'Yukon Wilds': 'Yukon', 'Central Siberia': 'Siberia', 'Okhotsk Coast': 'Okhotsk', 'Kazakh Steppe': 'Steppe', 'Western Australia': 'W. Australia',
+      'Tasman Coast': 'Tasman', 'Southern Africa': 'S. Africa', 'Congo Basin': 'Congo', 'Nile Valley': 'Nile', 'East Africa': 'E. Africa', 'Mitteleuropa': 'Mittel' };
+    const names = T.map(t => { const n = sv('text', { 'text-anchor': 'middle', class: 'cq-name' }, nameG); n.textContent = SHORT[t.name] || t.name; return n; });
     const badges = T.map(t => {
       const g = sv('g', { class: 'cq-army', 'data-t': t.id }, badgeG);
       const glow = sv('circle', { r: 17, class: 'cq-army-glow' }, g);
@@ -136,12 +141,41 @@
       b.g.setAttribute('transform', `translate(${(x + b.dx).toFixed(1)} ${(y + b.dy).toFixed(1)}) scale(${k.toFixed(3)})`);
     }
     function placeAll() {
-      T.forEach(t => {
-        placeBadge(t.id);
-        const [x, y] = CENTER[t.id];
-        names[t.id].setAttribute('x', x); names[t.id].setAttribute('y', (y + 26 * bs).toFixed(1));
-        names[t.id].setAttribute('font-size', (10.5 * bs).toFixed(2));
-      });
+      T.forEach(t => { placeBadge(t.id); names[t.id].setAttribute('font-size', (10.5 * bs).toFixed(2)); });
+      layoutNames();
+    }
+    /** Put each name below, above, right or left of its army badge, whichever doesn't collide; hide it if none fits. */
+    let nameW = null;
+    function layoutNames() {
+      if (!nameW) {
+        // text widths at font size 1 (measured once; the map must be in the document)
+        try { nameW = names.map(n => { n.setAttribute('font-size', '10'); const w = n.getComputedTextLength() / 10; return w; }); } catch (e) { nameW = null; }
+        if (!nameW || nameW.every(w => !w)) { nameW = null; names.forEach(n => n.setAttribute('font-size', (10.5 * bs).toFixed(2))); T.forEach(t => { const [x, y] = CENTER[t.id]; names[t.id].setAttribute('x', x); names[t.id].setAttribute('y', (y + 26 * bs).toFixed(1)); }); return; }
+        names.forEach(n => n.setAttribute('font-size', (10.5 * bs).toFixed(2)));
+      }
+      const fs = 10.5 * bs, hgt = fs * 1.05, r = 14 * bs, pad = 1.5 * bs;
+      const boxes = T.map(t => { const [x, y] = CENTER[t.id]; return [x - r, y - r, x + r, y + r]; }); // badges are obstacles
+      const hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+      // the most crowded territories pick first so they get the best spot
+      const order = T.map(t => t.id).sort((a, b) => T[b].adj.length - T[a].adj.length);
+      for (const id of order) {
+        const [x, y] = CENTER[id], w = nameW[id] * fs;
+        const cands = [
+          [x, y + r + hgt * 0.85, x - w / 2, y + r, x + w / 2, y + r + hgt],                       // below
+          [x, y - r - hgt * 0.2, x - w / 2, y - r - hgt, x + w / 2, y - r],                       // above
+          [x + r + w / 2 + 2 * bs, y + hgt * 0.35, x + r + 2 * bs, y - hgt / 2, x + r + w + 2 * bs, y + hgt / 2], // right
+          [x - r - w / 2 - 2 * bs, y + hgt * 0.35, x - r - w - 2 * bs, y - hgt / 2, x - r - 2 * bs, y + hgt / 2], // left
+        ];
+        let placed = false;
+        for (const [tx, ty, ...bx] of cands) {
+          const b = [bx[0] - pad, bx[1] - pad, bx[2] + pad, bx[3] + pad];
+          if (boxes.some((o, i) => i !== id && hit(b, o)) || boxes.slice(T.length).some(o => hit(b, o))) continue;
+          names[id].setAttribute('x', tx.toFixed(1)); names[id].setAttribute('y', ty.toFixed(1));
+          names[id].style.display = '';
+          boxes.push(b); placed = true; break;
+        }
+        if (!placed) names[id].style.display = 'none';
+      }
     }
     function fit(cover) {
       const b = boxSize();
@@ -157,16 +191,18 @@
     }
     function zoomBy(f) { zoomAt(f, vb.x + vb.w / 2, vb.y + vb.h / 2); }
     /** Glide so that every given territory is in view (zooming out if needed). Does nothing if they already are. */
-    function reveal(ts, force) {
+    function reveal(ts, force, inset) {
+      // inset: screen pixels at the bottom covered by a panel (the fight must stay above it)
       const pts = ts.map(t => CENTER[t]);
       const x0 = Math.min(...pts.map(p => p[0])) - 60, x1 = Math.max(...pts.map(p => p[0])) + 60;
       const y0 = Math.min(...pts.map(p => p[1])) - 50, y1 = Math.max(...pts.map(p => p[1])) + 50;
-      const inView = x0 >= vb.x && x1 <= vb.x + vb.w && y0 >= vb.y && y1 <= vb.y + vb.h;
+      const b = boxSize(), vis = Math.max(0.35, 1 - (inset || 0) / b.h);
+      const inView = x0 >= vb.x && x1 <= vb.x + vb.w && y0 >= vb.y && y1 <= vb.y + vb.h * vis;
       if (inView && !force) return Promise.resolve();
-      const from = Object.assign({}, vb), b = boxSize();
-      let tw = Math.max(from.w, (x1 - x0), (y1 - y0) * b.w / b.h);
+      const from = Object.assign({}, vb);
+      let tw = Math.max(from.w, (x1 - x0), (y1 - y0) / vis * b.w / b.h);
       tw = Math.min(fitW(), tw);
-      const th = tw * b.h / b.w, tx = (x0 + x1) / 2 - tw / 2, ty = (y0 + y1) / 2 - th / 2;
+      const th = tw * b.h / b.w, tx = (x0 + x1) / 2 - tw / 2, ty = (y0 + y1) / 2 - th * vis / 2;
       return tween(450, k => { vb.w = from.w + (tw - from.w) * k; vb.x = from.x + (tx - from.x) * k; vb.y = from.y + (ty - from.y) * k; apply(); }, ease.inOut);
     }
 
@@ -715,7 +751,8 @@
     async function battleFx(e, v, next, mine) {
       const A = e.from, D = e.to, pc = pcolor(e.p), dc = pcolor(e.def);
       const pname = next.players[e.p].name, dname = next.players[e.def] ? next.players[e.def].name : '';
-      await map.reveal([A, D]);
+      // on phones the battle panel covers the bottom of the screen: keep the fight above it
+      await map.reveal([A, D], false, innerWidth <= 600 ? 210 : 0);
       map.paint(v, { from: A, to: D });
       // keep the panel out of the way: put it on the side away from the fight
       const sx = map.screenX(D), bw = mapBox.clientWidth;
@@ -1149,7 +1186,7 @@
       title: 'How to play World Conquest',
       body: h('div', { class: 'cq-rules' },
         h('p', null, `Conquer all ${Q.N} territories on 6 continents to win.`),
-        h('p', null, h('b', null, 'Setup. '), 'Everyone starts with the same number of armies: 40 with 2 players, 35 with 3, 30 with 4, 25 with 5, 20 with 6. The map starts empty. Take turns claiming one empty territory with one of those armies until every territory has an owner, then take turns placing the rest, up to 3 at a time. (With "Random deal" the territories are dealt out instead, one army each, and you place the rest.)'),
+        h('p', null, h('b', null, 'Setup. '), 'Everyone starts with the same number of armies: 40 with 2 players, 35 with 3, 30 with 4, 25 with 5, 20 with 6. The territories are dealt out at random with one army on each, then you take turns placing the rest, up to 3 at a time.'),
         h('p', null, h('b', null, '1. Reinforce. '), 'Get armies equal to your territories ÷ 3 (at least 3), plus a bonus for every whole continent you hold. Trade 3 cards (three of a kind, one of each, or any with a wild) for 4, 6, 8, 10, 12, 15, then 5 more each time; +2 extra on a traded territory you own. Holding 5+ cards, you must trade.'),
         h('p', null, h('b', null, '2. Attack. '), 'From a territory with 2+ armies, attack a bordering enemy. You roll up to 3 dice (one fewer than your armies there), the defender up to 2. Highest dice are compared in pairs; ties go to the defender. Win the territory and move in at least as many armies as dice you rolled. Dashed lines are sea routes.'),
         h('p', null, h('b', null, '3. Fortify. '), 'Once per turn, move armies between two of your territories that are linked by a chain of your own territories (sea routes count). Leave at least 1 behind.'),
@@ -1171,14 +1208,8 @@
     const grid = h('div', { class: 'grid grid-2' });
     view.appendChild(grid);
     const me = store.profile.username || 'You';
-    let deal = CW.LS.get('cw_cq_deal') === 'random' ? 'random' : 'claim';
-    const dealSegs = [];
-    const dealSeg = () => {
-      const seg = h('div', { class: 'seg' });
-      const paint = () => { seg.innerHTML = ''; for (const [v, l] of [['claim', 'Claim (classic)'], ['random', 'Random deal']]) seg.append(h('button', { class: v === deal ? 'on' : '', onclick: () => { deal = v; CW.LS.set('cw_cq_deal', v); dealSegs.forEach(f => f()); } }, l)); };
-      dealSegs.push(paint); paint();
-      return h('label', { class: 'field' }, h('span', null, 'Territories'), seg);
-    };
+    // territories are always dealt out at random (the engine still supports a classic claiming start)
+    const deal = 'random';
 
     // vs bots
     let nBots = 3, level = 'normal';
@@ -1191,7 +1222,7 @@
     paintSeg();
     const botNames = ['Atlas', 'Boudica', 'Cyrus', 'Dido', 'Ezana', 'Fenna'];
     grid.append(h('div', { class: 'card' }, h('h3', null, '🤖 Vs bots'),
-      h('label', { class: 'field' }, h('span', null, 'Opponents'), botsSeg), h('label', { class: 'field' }, h('span', null, 'Difficulty'), lvSeg), dealSeg(),
+      h('label', { class: 'field' }, h('span', null, 'Opponents'), botsSeg), h('label', { class: 'field' }, h('span', null, 'Difficulty'), lvSeg),
       btn('Start game', 'btn-primary', () => startLocal([{ name: me }].concat(botNames.slice(0, nBots).map(n => ({ name: n, bot: level }))), deal))));
 
     // pass & play
@@ -1208,7 +1239,7 @@
       });
     };
     paintSeats();
-    grid.append(h('div', { class: 'card' }, h('h3', null, '👥 Pass & play'), h('p', { class: 'muted small' }, 'Take turns on this device. Mix in bots if you like.'), seatBox, dealSeg(),
+    grid.append(h('div', { class: 'card' }, h('h3', null, '👥 Pass & play'), h('p', { class: 'muted small' }, 'Take turns on this device. Mix in bots if you like.'), seatBox,
       h('div', { class: 'btn-row' }, btn('+ Seat', 'btn-sm', () => { if (seats.length < 6) { seats.push({ name: 'Player ' + (seats.length + 1), bot: false }); paintSeats(); } }),
         btn('Start', 'btn-primary', () => startLocal(seats.map((st, i) => ({ name: (st.name || '').trim().slice(0, 16) || Q.COLORS[i].name, bot: st.bot })), deal)))));
 
@@ -1221,7 +1252,7 @@
     const codeIn = h('input', { placeholder: 'Room code', maxlength: 6, style: { textTransform: 'uppercase' } });
     const openList = h('div', { class: 'cq-open' }, h('div', { class: 'muted small' }, 'Loading open rooms…'));
     grid.append(h('div', { class: 'card' }, h('h3', null, '🌐 Online'),
-      h('label', { class: 'field' }, h('span', null, 'Players'), maxSeg), h('label', { class: 'field' }, h('span', null, 'Empty seats'), fillSel), dealSeg(),
+      h('label', { class: 'field' }, h('span', null, 'Players'), maxSeg), h('label', { class: 'field' }, h('span', null, 'Empty seats'), fillSel),
       btn('Create room', 'btn-primary', async () => {
         try { await CW.online.ensure(); const d = await CW.api.req('/api/conquest/create', { token: CW.online.token, body: { max, bots: fill || null, deal } }); CW.go('#/conquest/room/' + d.code); }
         catch (e) { CW.toast(e.message, 'bad'); }
@@ -1295,7 +1326,7 @@
         h('h3', null, `Waiting for players (${room.seats.length}/${room.max})`),
         room.seats.map((st, i) => h('div', { class: 'cq-pl' }, h('span', { class: 'cq-dot', style: { background: pcolor(i) } }), h('span', null, st.name, i === 0 ? h('span', { class: 'muted small' }, ' · host') : null, i === room.me ? h('span', { class: 'muted small' }, ' · you') : null))),
         room.bots ? h('p', { class: 'muted small' }, `Empty seats will be filled with ${room.bots} bots when the game starts.`) : null,
-        h('p', { class: 'muted small' }, room.deal === 'random' ? 'Territories are dealt out at random.' : 'Classic start: players take turns claiming territories.'),
+        h('p', { class: 'muted small' }, room.deal === 'claim' ? 'Classic start: players take turns claiming territories.' : 'Territories are dealt out at random.'),
         h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, h('code', { class: 'cq-code' }, code),
           btn('Copy invite link', 'btn-sm', () => CW.copy(link)), btn('Share', 'btn-sm', () => CW.share(link, 'Join my World Conquest game'))),
         isHost ? btn(room.seats.length + (room.bots ? room.max - room.seats.length : 0) >= 2 ? 'Start game' : 'Need 2+ players', 'btn-primary', async () => {
