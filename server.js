@@ -25,7 +25,7 @@ const START_RATING = 100;
 // ---------------------------------------------------------------- storage
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, hosted: {}, friendCodes: {}, feedback: [] };
+let db = { users: {}, sessions: {}, hosted: {}, friendCodes: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))); } catch (e) { /* fresh database */ }
 let saveTimer = null;
 function save(now) {
@@ -87,29 +87,6 @@ function publicUser(u) {
 }
 function profileCard(u) {
   return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10) };
-}
-
-/** Cleans a bug report / suggestion from the feedback form. */
-function cleanFeedback(b, username) {
-  const message = String(b.message || '').trim().slice(0, 4000);
-  if (message.length < 5) return null;
-  return {
-    at: new Date().toISOString(),
-    type: b.type === 'bug' ? 'bug' : 'idea',
-    message,
-    contact: String(b.contact || '').trim().slice(0, 200),
-    user: username || 'guest',
-    page: String(b.page || '').slice(0, 200),
-    device: String(b.device || '').slice(0, 300),
-  };
-}
-/** Sends a report to the owner's Google Doc (Apps Script web app) when FEEDBACK_WEBHOOK_URL is set. */
-async function forwardFeedback(url, fb) {
-  if (!url) return false;
-  try {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(fb), signal: AbortSignal.timeout(8000) });
-    return r.ok;
-  } catch (e) { return false; }
 }
 
 // ---------------------------------------------------------------- friends
@@ -484,14 +461,6 @@ async function api(req, res, url) {
       .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
       .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : totalGames(u.games[type]) }));
     return json(res, 200, { type, entries: list });
-  }
-  if (p === '/api/feedback' && m === 'POST') {
-    if (limited(req, 'feedback', 10, 3600e3)) return json(res, 429, { error: 'Too many reports, please try again later' });
-    const fb = cleanFeedback(await readBody(req), sess && sess.user ? sess.user.username : null);
-    if (!fb) return json(res, 400, { error: 'Please write a little more' });
-    db.feedback.push(fb); db.feedback = db.feedback.slice(-1000); save();
-    await forwardFeedback(process.env.FEEDBACK_WEBHOOK_URL, fb);
-    return json(res, 200, { ok: true });
   }
   if (p.startsWith('/api/user/')) {
     const u = db.users[decodeURIComponent(p.slice(10)).toLowerCase()];

@@ -116,29 +116,6 @@ export function blobsAdapter(blobStore) {
   };
 }
 
-/** Cleans a bug report / suggestion from the feedback form. */
-function cleanFeedback(b, username) {
-  const message = String(b.message || '').trim().slice(0, 4000);
-  if (message.length < 5) return null;
-  return {
-    at: new Date().toISOString(),
-    type: b.type === 'bug' ? 'bug' : 'idea',
-    message,
-    contact: String(b.contact || '').trim().slice(0, 200),
-    user: username || 'guest',
-    page: String(b.page || '').slice(0, 200),
-    device: String(b.device || '').slice(0, 300),
-  };
-}
-/** Sends a report to the owner's Google Doc (Apps Script web app) when FEEDBACK_WEBHOOK_URL is set. */
-async function forwardFeedback(url, fb) {
-  if (!url) return false;
-  try {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(fb), signal: AbortSignal.timeout(8000) });
-    return r.ok;
-  } catch (e) { return false; }
-}
-
 // ---------------------------------------------------------------- the API
 export function createApi(store, options = {}) {
   const cors = options.corsOrigin || '';
@@ -495,15 +472,6 @@ export function createApi(store, options = {}) {
         .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
         .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : u.games[type] }));
       return respond(200, { type, entries });
-    }
-    if (p === '/api/feedback' && m === 'POST') {
-      if (await limited(ip, 'feedback', 10)) throw new HttpError(429, 'Too many reports, please try again later');
-      const sess = await sessionFrom(req, url);
-      const fb = cleanFeedback(await body(req), sess && sess.user ? sess.user.username : null);
-      if (!fb) throw new HttpError(400, 'Please write a little more');
-      await store.set(`feedback/${Date.now()}-${randHex(4)}`, fb);
-      await forwardFeedback(options.feedbackUrl, fb);
-      return respond(200, { ok: true });
     }
     if (p.startsWith('/api/user/')) {
       const key = decodeURIComponent(p.slice(10)).toLowerCase();

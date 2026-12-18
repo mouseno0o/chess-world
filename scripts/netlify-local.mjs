@@ -30,7 +30,7 @@ const raw = blobsAdapter(getStore({ name: 'chess-world', siteID: 'local-site', t
 let queue = Promise.resolve();
 const serial = fn => (...args) => { const run = queue.then(() => fn(...args)); queue = run.catch(() => {}); return run; };
 const store = Object.assign({}, raw, { set: serial(raw.set), del: serial(raw.del) });
-const handle = createApi(store, { corsOrigin: process.env.CORS_ORIGIN || '', feedbackUrl: process.env.FEEDBACK_WEBHOOK_URL || '' });
+const handle = createApi(store, { corsOrigin: process.env.CORS_ORIGIN || '' });
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
