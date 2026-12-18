@@ -177,6 +177,21 @@ function stream(token) {
     const rv = await api('/api/universe/grant', { username: 'alice', on: false }, sp.token);
     ok(rv.universe === false, 'senpai can take Universe back');
     ok(!(await api('/api/user/alice')).user.tags.includes('skin:nebula'), 'without Universe the skin is private again');
+    // free trial, plan requests and timed grants
+    const tr = await api('/api/universe/trial', {}, b.token);
+    ok(tr.user && tr.user.universe && tr.user.membership.trial && tr.user.membership.until > Date.now() + 6 * 864e5, 'Bob starts a 7-day free trial');
+    ok((await api('/api/universe/trial', {}, b.token)).status === 400, 'the trial is once per account');
+    const rq = await api('/api/universe/request', { plan: 'year' }, b.token);
+    ok(rq.user && rq.user.membership.request && rq.user.membership.request.plan === 'year', 'Bob asks for the yearly plan');
+    const reqs = await api('/api/admin/users?filter=requests', null, sp.token);
+    ok(reqs.users && reqs.users.some(x => x.username === 'Bob' && x.membership.request.plan === 'year') && reqs.totals.requests >= 1, 'senpai sees the request in the admin panel');
+    const tg = await api('/api/universe/grant', { username: 'bob', days: 30 }, sp.token);
+    ok(tg.universe === true, 'senpai gives Bob a month');
+    const bm = (await api('/api/me', null, b.token)).user.membership;
+    ok(bm.on && !bm.trial && !bm.request && bm.until > Date.now() + 29 * 864e5 && bm.until < Date.now() + 31 * 864e5, 'a month of Universe, the request cleared');
+    ok((await api('/api/universe/request', { plan: 'month' }, b.token)).status === 400, 'members cannot ask again');
+    ok((await api('/api/universe/members', null, sp.token)).members.some(x => x.username === 'Bob' && x.until), 'the member list shows when it ends');
+    await api('/api/universe/grant', { username: 'bob', on: false }, sp.token);
     // admin panel: senpai bans and unbans accounts
     const vic = await api('/api/register', { username: 'Troll', password: 'secret7' });
     ok((await api('/api/admin/users', null, a.token)).status === 403, 'only senpai sees the admin panel');

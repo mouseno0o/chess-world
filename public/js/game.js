@@ -619,6 +619,7 @@
     }, (fin.reason === 'checkmate' ? 900 : 0) + i * 260);
     return t || 1100;
   }
+  CW.finale = finale; // the Universe page previews it
   function showResult(rt, reason, rating, actions, extra, fin) {
     const wait = finale(fin);
     if (wait) { setTimeout(() => showResult(rt, reason, rating, actions, extra), wait); return; }

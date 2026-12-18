@@ -6,6 +6,8 @@
 (function (root) {
   'use strict';
   const FILES = 'abcdefgh';
+  /** Universe kill themes: a tint over the kill effects (the pieces keep their own colours) */
+  const KILL_THEMES = { classic: '', inferno: 'hue-rotate(-25deg) saturate(1.7) brightness(1.05)', frost: 'hue-rotate(170deg) saturate(1.3) brightness(1.15)', void: 'hue-rotate(235deg) saturate(1.6)', toxic: 'hue-rotate(75deg) saturate(1.9)' };
 
   function parseFenBoard(fen) {
     const map = {};
@@ -202,8 +204,13 @@
       }
       const NS = 'http://www.w3.org/2000/svg', fx = this.fxLayer, self = this;
       const mk = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); fx.appendChild(e); return e; };
-      const later = (ms, fn) => setTimeout(fn, ms);
-      const gone = (e, ms) => setTimeout(() => e.remove(), ms);
+      // killFx is { style, theme }: 'epic' is bigger and slower, 'quick' is snappy; the theme tints the effects
+      const ko = typeof this.opts.killFx === 'object' ? this.opts.killFx : {};
+      const T = ko.style === 'quick' ? 1 : 1.5, Z = ko.style === 'quick' ? 1 : 1.4;
+      fx.style.filter = KILL_THEMES[ko.theme] || '';
+      const later = (ms, fn) => setTimeout(fn, ms * T);
+      const gone = (e, ms) => setTimeout(() => e.remove(), ms * T + 40);
+      const ani = (el, frames, o) => { const a = el.animate(frames, o); a.playbackRate = 1 / T; return a; };
       const [fx0, fy0] = this._xy(lastMove[0]), [vx0, vy0] = this._xy(vsq);
       const ax = fx0 + 0.5, ay = fy0 + 0.5, vx = vx0 + 0.5, vy = vy0 + 0.5;
       const dx = vx - ax, dy = vy - ay, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
@@ -211,28 +218,28 @@
       // --- effects on the fx layer
       const burst = (n, color, spread, ms, o) => {
         o = o || {};
-        for (let i = 0; i < n; i++) {
+        for (let i = 0, N = Math.round(n * Z); i < N; i++) {
           const a = o.cone ? Math.atan2(uy, ux) + (Math.random() - 0.5) * o.cone : Math.random() * Math.PI * 2;
-          const d = spread * (0.45 + Math.random() * 0.75), g = o.gravity || 0;
-          const c = mk(o.square ? 'rect' : 'circle', o.square ? { x: vx - 0.05, y: vy - 0.05, width: 0.1, height: 0.1, fill: color } : { cx: vx, cy: vy, r: (o.size || 0.05) * (0.7 + Math.random() * 0.8), fill: color });
+          const d = spread * (0.6 + Z * 0.4) * (0.45 + Math.random() * 0.75), g = o.gravity || 0;
+          const c = mk(o.square ? 'rect' : 'circle', o.square ? { x: vx - 0.05, y: vy - 0.05, width: 0.1, height: 0.1, fill: color } : { cx: vx, cy: vy, r: (o.size || 0.05) * Z * (0.7 + Math.random() * 0.8), fill: color });
           const tx = Math.cos(a) * d, ty = Math.sin(a) * d + (o.up ? -spread * 0.6 : 0);
-          c.animate([{ transform: 'translate(0,0) rotate(0deg)', opacity: 1 }, { transform: `translate(${tx * 0.7}px,${ty * 0.7 + g * 0.3}px) rotate(${Math.random() * 360}deg)`, opacity: 1, offset: 0.55 }, { transform: `translate(${tx}px,${ty + g}px) rotate(${Math.random() * 720}deg)`, opacity: 0 }],
+          ani(c, [{ transform: 'translate(0,0) rotate(0deg)', opacity: 1 }, { transform: `translate(${tx * 0.7}px,${ty * 0.7 + g * 0.3}px) rotate(${Math.random() * 360}deg)`, opacity: 1, offset: 0.55 }, { transform: `translate(${tx}px,${ty + g}px) rotate(${Math.random() * 720}deg)`, opacity: 0 }],
             { duration: ms * (0.75 + Math.random() * 0.5), easing: 'cubic-bezier(.15,.7,.4,1)', fill: 'forwards' });
           gone(c, ms * 1.3);
         }
       };
       const ring = (color, r1, ms, w, x, y) => {
         const c = mk('circle', { cx: x == null ? vx : x, cy: y == null ? vy : y, r: 0.1, fill: 'none', stroke: color, 'stroke-width': w || 0.08 });
-        c.animate([{ r: 0.1, opacity: 1, strokeWidth: w || 0.08 }, { r: r1, opacity: 0, strokeWidth: 0.01 }], { duration: ms, easing: 'cubic-bezier(.1,.8,.3,1)', fill: 'forwards' });
+        ani(c, [{ r: 0.1, opacity: 1, strokeWidth: w || 0.08 }, { r: r1 * Z, opacity: 0, strokeWidth: 0.01 }], { duration: ms, easing: 'cubic-bezier(.1,.8,.3,1)', fill: 'forwards' });
         gone(c, ms);
       };
       const flashSq = (color, ms) => {
         const r = mk('rect', { x: vx0, y: vy0, width: 1, height: 1, fill: color });
-        r.animate([{ opacity: 0.75 }, { opacity: 0 }], { duration: ms, easing: 'ease-out', fill: 'forwards' }); gone(r, ms);
+        ani(r, [{ opacity: 0.75 }, { opacity: 0 }], { duration: ms, easing: 'ease-out', fill: 'forwards' }); gone(r, ms);
       };
       const glowDot = (x, y, r, color, ms) => {
-        const c = mk('circle', { cx: x, cy: y, r, fill: color, filter: 'blur(.04px)' });
-        c.animate([{ opacity: 1, r: r * 0.3 }, { opacity: 0, r: r * 1.4 }], { duration: ms, easing: 'ease-out', fill: 'forwards' }); gone(c, ms);
+        r *= Z; const c = mk('circle', { cx: x, cy: y, r, fill: color, filter: 'blur(.04px)' });
+        ani(c, [{ opacity: 1, r: r * 0.3 }, { opacity: 0, r: r * 1.4 }], { duration: ms, easing: 'ease-out', fill: 'forwards' }); gone(c, ms);
       };
       // --- the victim: copies of its element that break apart (its own element is removed)
       const pieceCopy = clip => {
@@ -245,7 +252,7 @@
         return c;
       };
       const victimGone = () => { victim.remove(); };
-      const anim = (el, frames, ms, easing) => { el.animate(frames, { duration: ms, easing: easing || 'cubic-bezier(.2,.6,.4,1)', fill: 'forwards' }); setTimeout(() => el.remove(), ms + 30); };
+      const anim = (el, frames, ms, easing) => { ani(el, frames, { duration: ms, easing: easing || 'cubic-bezier(.2,.6,.4,1)', fill: 'forwards' }); setTimeout(() => el.remove(), ms * T + 30); };
       /** shatter into irregular shards flying away from the impact (push = impact direction) */
       const shatter = (cols, rows, power, ms, spinMax) => {
         const jit = () => (Math.random() - 0.5) * (60 / cols);
@@ -279,23 +286,23 @@
         const frames = lift
           ? [{ transform: at(lastMove[0], 'scale(1)'), filter: 'drop-shadow(0 0 0 rgba(0,0,0,0))' }, { transform: mid + ` scale(${lift})`, filter: 'drop-shadow(0 14px 8px rgba(0,0,0,.45))', offset: 0.5 }, { transform: at(lastMove[1], 'scale(.9)'), filter: 'drop-shadow(0 0 0 rgba(0,0,0,0))', offset: 0.9 }, { transform: at(lastMove[1], 'scale(1)') }]
           : [{ transform: at(lastMove[0]) }, { transform: at(lastMove[1]) }];
-        atkEl.animate(frames, { duration: ms, easing: easing || 'cubic-bezier(.55,0,.75,.4)' });
+        ani(atkEl, frames, { duration: ms, easing: easing || 'cubic-bezier(.55,0,.75,.4)' });
         later(ms + 30, () => { atkEl.style.zIndex = ''; if (self.els[lastMove[1]] === atkEl) atkEl.classList.remove('no-anim'); });
       };
-      const impact = (sc, ms) => { if (atkEl && atkEl.animate && self.els[lastMove[1]] === atkEl) atkEl.animate([{ transform: at(lastMove[1], 'scale(1)') }, { transform: at(lastMove[1], `scale(${sc})`), offset: 0.3 }, { transform: at(lastMove[1], 'scale(1)') }], { duration: ms || 220, easing: 'ease-out' }); };
-      const recoil = () => { if (atkEl && atkEl.animate) atkEl.animate([{ translate: '0 0' }, { translate: `${-ux * 14}% ${-uy * 14}%`, offset: 0.25 }, { translate: '0 0' }], { duration: 260, easing: 'ease-out' }); };
+      const impact = (sc, ms) => { if (atkEl && atkEl.animate && self.els[lastMove[1]] === atkEl) ani(atkEl, [{ transform: at(lastMove[1], 'scale(1)') }, { transform: at(lastMove[1], `scale(${sc})`), offset: 0.3 }, { transform: at(lastMove[1], 'scale(1)') }], { duration: ms || 220, easing: 'ease-out' }); };
+      const recoil = () => { if (atkEl && atkEl.animate) ani(atkEl, [{ translate: '0 0' }, { translate: `${-ux * 14}% ${-uy * 14}%`, offset: 0.25 }, { translate: '0 0' }], { duration: 260, easing: 'ease-out' }); };
       victim.style.zIndex = 3;
-      const tremble = () => victim.animate && victim.animate([{ translate: '0 0' }, { translate: '-3% 0' }, { translate: '3% 0' }, { translate: '0 0' }], { duration: 120, iterations: 2 });
+      const tremble = () => victim.animate && ani(victim, [{ translate: '0 0' }, { translate: '-3% 0' }, { translate: '3% 0' }, { translate: '0 0' }], { duration: 120, iterations: 2 });
 
       if (attacker === 'p') {
         // aim, muzzle flash and recoil, a tracer round, the victim is blown backwards
         hold(330); sound('shot');
         const mx = ax + ux * 0.38, my = ay + uy * 0.38;
         glowDot(mx, my, 0.3, '#fff6c8', 180); glowDot(mx, my, 0.18, '#ffb02e', 240);
-        for (let i = 0; i < 3; i++) { const sm = mk('circle', { cx: mx, cy: my, r: 0.08, fill: '#c8c8c8', opacity: 0.5 }); sm.animate([{ transform: 'translate(0,0)', opacity: 0.55, r: 0.06 }, { transform: `translate(${(Math.random() - 0.5) * 0.3}px,${-0.35 - Math.random() * 0.2}px)`, opacity: 0, r: 0.2 }], { duration: 600, delay: i * 40, fill: 'forwards' }); gone(sm, 700); }
+        for (let i = 0; i < 3; i++) { const sm = mk('circle', { cx: mx, cy: my, r: 0.08, fill: '#c8c8c8', opacity: 0.5 }); ani(sm, [{ transform: 'translate(0,0)', opacity: 0.55, r: 0.06 }, { transform: `translate(${(Math.random() - 0.5) * 0.3}px,${-0.35 - Math.random() * 0.2}px)`, opacity: 0, r: 0.2 }], { duration: 600, delay: i * 40, fill: 'forwards' }); gone(sm, 700); }
         recoil();
         const tr = mk('line', { x1: mx, y1: my, x2: mx, y2: my, stroke: '#fff0a8', 'stroke-width': 0.07, 'stroke-linecap': 'round', filter: 'drop-shadow(0 0 .06px #ff9d00)' });
-        tr.animate([{ x2: mx, y2: my, x1: mx, y1: my }, { x2: vx, y2: vy, x1: vx - ux * 0.9, y1: vy - uy * 0.9, offset: 0.8 }, { x2: vx, y2: vy, x1: vx, y1: vy }], { duration: 120, easing: 'linear', fill: 'forwards' }); gone(tr, 130);
+        ani(tr, [{ x2: mx, y2: my, x1: mx, y1: my }, { x2: vx, y2: vy, x1: vx - ux * 0.9, y1: vy - uy * 0.9, offset: 0.8 }, { x2: vx, y2: vy, x1: vx, y1: vy }], { duration: 120, easing: 'linear', fill: 'forwards' }); gone(tr, 130);
         later(110, () => {
           flashSq('#fff3c4', 200); glowDot(vx - ux * 0.25, vy - uy * 0.25, 0.25, '#ffe9a0', 200);
           burst(12, '#ffb347', 0.75, 420, { cone: 1.4 }); burst(6, '#fff', 0.5, 260, { cone: 1 });
@@ -306,13 +313,13 @@
       } else if (attacker === 'q') {
         // the queen calls down lightning, the victim is electrocuted and burns away to ash
         hold(560); sound('zap');
-        if (atkEl && atkEl.animate) atkEl.animate([{ filter: 'none' }, { filter: 'brightness(1.8) drop-shadow(0 0 6px #c9a6ff)', offset: 0.2 }, { filter: 'none' }], { duration: 520 });
+        if (atkEl && atkEl.animate) ani(atkEl, [{ filter: 'none' }, { filter: 'brightness(1.8) drop-shadow(0 0 6px #c9a6ff)', offset: 0.2 }, { filter: 'none' }], { duration: 520 });
         const bolt = () => {
           const pts = [], n = 9;
           for (let i = 0; i <= n; i++) { const t = i / n, j = i === 0 || i === n ? 0 : (Math.random() - 0.5) * 0.55; pts.push(`${(ax + dx * t - uy * j).toFixed(2)} ${(ay + dy * t + ux * j).toFixed(2)}`); }
           const glow = mk('polyline', { points: pts.join(' '), fill: 'none', stroke: '#9b6bff', 'stroke-width': 0.3, opacity: 0.4, 'stroke-linejoin': 'round', filter: 'blur(.05px)' });
           const core = mk('polyline', { points: pts.join(' '), fill: 'none', stroke: '#f4ecff', 'stroke-width': 0.07, 'stroke-linejoin': 'round' });
-          for (const e of [glow, core]) { e.animate([{ opacity: 1 }, { opacity: 0.15 }, { opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' }); gone(e, 200); }
+          for (const e of [glow, core]) { ani(e, [{ opacity: 1 }, { opacity: 0.15 }, { opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' }); gone(e, 200); }
         };
         bolt(); later(90, bolt); later(190, bolt);
         later(40, () => { flashSq('#e7dbff', 260); ring('#d9c2ff', 0.75, 420, 0.09); tremble(); });
@@ -320,14 +327,14 @@
           const c = pieceCopy(null); victimGone();
           // disintegrate from the top down while ash drifts up
           anim(c, [{ clipPath: 'inset(0 0 0 0)', filter: 'brightness(2.5) hue-rotate(200deg)' }, { clipPath: 'inset(0 0 0 0)', filter: 'invert(1)', offset: 0.15 }, { clipPath: 'inset(0 0 0 0)', filter: 'brightness(.25) sepia(1)', offset: 0.3 }, { clipPath: 'inset(100% 0 0 0)', filter: 'brightness(0)' }], 620, 'linear');
-          for (let i = 0; i < 22; i++) later(i * 22, () => { const x = vx - 0.35 + Math.random() * 0.7, y = vy - 0.4 + i / 22 * 0.8; const a = mk('rect', { x, y, width: 0.06, height: 0.06, fill: i % 3 ? '#3b2a45' : '#b98cff' }); a.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${(Math.random() - 0.3) * 0.4}px,${-0.5 - Math.random() * 0.5}px) rotate(90deg)`, opacity: 0 }], { duration: 700, easing: 'ease-out', fill: 'forwards' }); gone(a, 720); });
+          for (let i = 0; i < 22; i++) later(i * 22, () => { const x = vx - 0.35 + Math.random() * 0.7, y = vy - 0.4 + i / 22 * 0.8; const a = mk('rect', { x, y, width: 0.06, height: 0.06, fill: i % 3 ? '#3b2a45' : '#b98cff' }); ani(a, [{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${(Math.random() - 0.3) * 0.4}px,${-0.5 - Math.random() * 0.5}px) rotate(90deg)`, opacity: 0 }], { duration: 700, easing: 'ease-out', fill: 'forwards' }); gone(a, 720); });
         });
       } else if (attacker === 'n') {
         // a high leap and a crushing landing
-        lunge(340, 'cubic-bezier(.4,0,.5,1)', 1.5); sound('stomp');
-        later(200, () => victim.animate && victim.animate([{ transform: at(vsq, 'scale(1, 1)') }, { transform: at(vsq, 'scale(1.08, .9)') }], { duration: 120, fill: 'forwards' }));
+        lunge(340, 'cubic-bezier(.4,0,.5,1)', 1.5);
+        later(200, () => victim.animate && ani(victim, [{ transform: at(vsq, 'scale(1, 1)') }, { transform: at(vsq, 'scale(1.08, .9)') }], { duration: 120, fill: 'forwards' }));
         later(320, () => {
-          this._shake(120); flashSq('#fff', 150);
+          sound('stomp'); this._shake(120 * Z); flashSq('#fff', 150);
           ring('#e6cfa6', 0.85, 480, 0.14); ring('#fff', 0.5, 320, 0.05);
           burst(16, '#b48a5a', 0.8, 560, { gravity: 0.25 }); burst(8, '#e8dcc6', 0.55, 420);
           const c = pieceCopy(null); victimGone();
@@ -336,14 +343,14 @@
         });
       } else if (attacker === 'b') {
         // a lightning-fast diagonal slash: the victim slides apart in two halves
-        lunge(200, 'cubic-bezier(.7,0,.9,.6)'); sound('slash');
+        lunge(200, 'cubic-bezier(.7,0,.9,.6)');
         const dir = Math.random() < 0.5 ? 1 : -1; // which diagonal
         later(170, () => {
-          impact(1.12, 180);
+          sound('slash'); impact(1.12, 180);
           const x1 = vx - 0.5 * dir, x2 = vx + 0.5 * dir;
           const glow = mk('line', { x1, y1: vy - 0.55, x2, y2: vy + 0.55, stroke: '#bfe8ff', 'stroke-width': 0.2, opacity: 0.5, 'stroke-linecap': 'round', 'stroke-dasharray': 1.6, 'stroke-dashoffset': 1.6 });
           const blade = mk('line', { x1, y1: vy - 0.55, x2, y2: vy + 0.55, stroke: '#ffffff', 'stroke-width': 0.05, 'stroke-linecap': 'round', 'stroke-dasharray': 1.6, 'stroke-dashoffset': 1.6 });
-          for (const e of [glow, blade]) { e.animate([{ strokeDashoffset: 1.6, opacity: 1 }, { strokeDashoffset: 0, opacity: 1, offset: 0.35 }, { strokeDashoffset: -1.6, opacity: 0 }], { duration: 300, fill: 'forwards' }); gone(e, 320); }
+          for (const e of [glow, blade]) { ani(e, [{ strokeDashoffset: 1.6, opacity: 1 }, { strokeDashoffset: 0, opacity: 1, offset: 0.35 }, { strokeDashoffset: -1.6, opacity: 0 }], { duration: 300, fill: 'forwards' }); gone(e, 320); }
           burst(8, '#dff4ff', 0.45, 360, { square: true });
           const A = dir > 0 ? [[0, 0], [100, 100], [0, 100]] : [[100, 0], [0, 100], [100, 100]];
           const B = dir > 0 ? [[0, 0], [100, 0], [100, 100]] : [[100, 0], [0, 0], [0, 100]];
@@ -355,37 +362,37 @@
         });
       } else if (attacker === 'r') {
         // a battering-ram charge: speed lines, a crash and flying rubble
-        lunge(220, 'cubic-bezier(.8,0,1,.6)'); sound('smash');
+        lunge(220, 'cubic-bezier(.8,0,1,.6)');
         for (let i = 0; i < 4; i++) {
           const off = (i - 1.5) * 0.18;
           const l = mk('line', { x1: ax - uy * off, y1: ay + ux * off, x2: ax - uy * off, y2: ay + ux * off, stroke: '#ffd2a1', 'stroke-width': 0.035, 'stroke-linecap': 'round', opacity: 0.8 });
-          l.animate([{ x2: ax - uy * off, y2: ay + ux * off, opacity: 0.8 }, { x2: vx - ux * 0.4 - uy * off, y2: vy - uy * 0.4 + ux * off, opacity: 0.6, offset: 0.6 }, { x1: vx - ux * 0.5 - uy * off, y1: vy - uy * 0.5 + ux * off, x2: vx - ux * 0.4 - uy * off, y2: vy - uy * 0.4 + ux * off, opacity: 0 }], { duration: 300, delay: i * 25, fill: 'forwards' });
+          ani(l, [{ x2: ax - uy * off, y2: ay + ux * off, opacity: 0.8 }, { x2: vx - ux * 0.4 - uy * off, y2: vy - uy * 0.4 + ux * off, opacity: 0.6, offset: 0.6 }, { x1: vx - ux * 0.5 - uy * off, y1: vy - uy * 0.5 + ux * off, x2: vx - ux * 0.4 - uy * off, y2: vy - uy * 0.4 + ux * off, opacity: 0 }], { duration: 300, delay: i * 25, fill: 'forwards' });
           gone(l, 360);
         }
         later(210, () => {
-          impact(0.88, 220); this._shake(170); flashSq('#ffd9b0', 220);
+          sound('smash'); impact(0.88, 220); this._shake(170 * Z); flashSq('#ffd9b0', 220);
           ring('#ff9d4d', 0.75, 420, 0.12);
           for (let i = 0; i < 6; i++) {
             const a = i / 6 * Math.PI * 2 + Math.random() * 0.5;
             const l = mk('path', { d: `M${vx} ${vy} L${vx + Math.cos(a) * 0.22} ${vy + Math.sin(a) * 0.2} L${vx + Math.cos(a + 0.25) * 0.47} ${vy + Math.sin(a + 0.25) * 0.47}`, stroke: '#2b1d10', 'stroke-width': 0.035, fill: 'none', opacity: 0.85 });
-            l.animate([{ opacity: 0.85 }, { opacity: 0.85, offset: 0.6 }, { opacity: 0 }], { duration: 900, fill: 'forwards' }); gone(l, 920);
+            ani(l, [{ opacity: 0.85 }, { opacity: 0.85, offset: 0.6 }, { opacity: 0 }], { duration: 900, fill: 'forwards' }); gone(l, 920);
           }
           burst(18, '#8d6e4f', 0.9, 620, { cone: 2.2, gravity: 0.35, square: true }); burst(10, '#cfc2b0', 0.6, 520, { up: true });
           shatter(3, 3, 1.1, 720, 260);
         });
       } else {
         // the king: a royal haymaker that sends the victim flying off the board
-        lunge(220); sound('punch');
+        lunge(220);
         later(200, () => {
-          impact(1.2, 240); this._shake(110); flashSq('#fff1a8', 200);
+          sound('punch'); impact(1.2, 240); this._shake(110 * Z); flashSq('#fff1a8', 200);
           const star = mk('path', { d: `M${vx} ${vy - 0.5} L${vx + 0.12} ${vy - 0.12} L${vx + 0.5} ${vy} L${vx + 0.12} ${vy + 0.12} L${vx} ${vy + 0.5} L${vx - 0.12} ${vy + 0.12} L${vx - 0.5} ${vy} L${vx - 0.12} ${vy - 0.12}Z`, fill: '#ffd700', stroke: '#fff', 'stroke-width': 0.03 });
           star.style.transformOrigin = `${vx}px ${vy}px`; star.style.transformBox = 'view-box';
-          star.animate([{ transform: 'scale(.2) rotate(0deg)', opacity: 1 }, { transform: 'scale(1.25) rotate(30deg)', opacity: 0 }], { duration: 420, easing: 'ease-out', fill: 'forwards' }); gone(star, 430);
+          ani(star, [{ transform: 'scale(.2) rotate(0deg)', opacity: 1 }, { transform: 'scale(1.25) rotate(30deg)', opacity: 0 }], { duration: 420, easing: 'ease-out', fill: 'forwards' }); gone(star, 430);
           burst(12, '#ffd700', 0.7, 460); ring('#fff3b0', 0.6, 300, 0.06);
           const c = pieceCopy(null); victimGone(); c.style.zIndex = 6;
           anim(c, [{ translate: '0 0', rotate: '0deg', scale: '1', filter: 'brightness(2.5)', opacity: 1 }, { translate: `${ux * 120}% ${uy * 120 - 90}%`, rotate: `${ux >= 0 ? 300 : -300}deg`, scale: '1.5', filter: 'brightness(1)', opacity: 1, offset: 0.45 },
             { translate: `${ux * 260}% ${uy * 260 - 60}%`, rotate: `${ux >= 0 ? 720 : -720}deg`, scale: '.3', filter: 'brightness(.8)', opacity: 0 }], 780, 'cubic-bezier(.2,.6,.4,1)');
-          later(380, () => { const tw = mk('circle', { cx: vx + ux * 2.2, cy: vy + uy * 2.2 - 0.8, r: 0.05, fill: '#fff' }); tw.animate([{ r: 0.02, opacity: 1 }, { r: 0.25, opacity: 0 }], { duration: 300, fill: 'forwards' }); gone(tw, 310); });
+          later(380, () => { const tw = mk('circle', { cx: vx + ux * 2.2, cy: vy + uy * 2.2 - 0.8, r: 0.05, fill: '#fff' }); ani(tw, [{ r: 0.02, opacity: 1 }, { r: 0.25, opacity: 0 }], { duration: 300, fill: 'forwards' }); gone(tw, 310); });
         });
       }
     }
@@ -398,6 +405,7 @@
         this.el.appendChild(this.fxLayer);
       }
       const NS = 'http://www.w3.org/2000/svg', fx = this.fxLayer;
+      fx.style.filter = '';
       const [x0, y0] = this._xy(lm[0]), [x1, y1] = this._xy(lm[1]);
       const ax = x0 + 0.5, ay = y0 + 0.5, bx = x1 + 0.5, by = y1 + 0.5;
       const c1 = color === 'w' ? '#9be7ff' : '#d3a6ff', c2 = color === 'w' ? '#fff6c8' : '#ff8fd0';

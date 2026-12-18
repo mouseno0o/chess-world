@@ -19,11 +19,20 @@
   const SENPAI = 'mouseno0o'; // the site owner's username (case-insensitive)
 
   const isSenpai = name => typeof name === 'string' && name.toLowerCase() === SENPAI;
-  /** does this stored user record have Universe? */
-  const hasUniverse = u => !!u && (isSenpai(u.username) || !!(u.universe && u.universe.on));
+  /** does this stored user record have Universe? (a grant or trial can have an end date: until) */
+  const hasUniverse = u => !!u && (isSenpai(u.username) || !!(u.universe && u.universe.on && (!u.universe.until || u.universe.until > Date.now())));
+  /** the price shown on the Universe page (senpai switches Universe on when a player has paid) */
+  const PRICE = { month: '$2.99', year: '$24', yearSaves: '33%' };
+  const TRIAL_DAYS = 7;
+  /** what a player's own profile says about their membership */
+  function membership(u) {
+    const x = (u && u.universe) || {};
+    return { on: hasUniverse(u), until: hasUniverse(u) && !isSenpai(u.username) ? x.until || null : null, trial: !!(x.trial && hasUniverse(u)),
+      trialUsed: !!(u && u.universeTrialUsed), request: (u && u.universeRequest) || null };
+  }
   /** the name tags shown next to a player's name */
   /** the animated (Universe) piece skins; a member's equipped one is shown to everyone */
-  const UNIVERSE_SKINS = ['nebula', 'plasma', 'molten', 'hologram', 'diamond', 'spectrum'];
+  const UNIVERSE_SKINS = ['nebula', 'plasma', 'molten', 'hologram', 'diamond', 'spectrum', 'borealis', 'glacier', 'reactor', 'eclipse', 'starlight', 'synthwave'];
   function tagsOf(u) {
     if (!u) return [];
     const t = [];
@@ -120,10 +129,10 @@
   const EMOTES = ['🔥', '😂', '😱', '👑', '💀', '🎉', '😎', '🤯', '🫡', '🐐'];
 
   const PERKS = [
-    { icon: '✨', name: 'Animated skins everyone sees', desc: 'Piece sets that shimmer, pulse, twinkle and shift colour. Your opponents see them on your pieces, and your animated king icon shows next to your name.' },
-    { icon: '💥', name: 'Kill animations', desc: 'Pawns shoot, knights leap and stomp, bishops slice pieces in half, rooks smash them to rubble, queens burn them to ash, kings punch them off the board. With sound.' },
-    { icon: '🎆', name: 'Victory finisher', desc: 'Checkmate topples the enemy king with a CHECKMATE stamp, and every win ends in fireworks. Your opponent sees it too.' },
-    { icon: '🌠', name: 'Move trails', desc: 'Your moves leave a glowing streak of sparks across the board.' },
+    { icon: '✨', name: 'Animated skins everyone sees', demo: 'skin', desc: 'Piece sets that shimmer, pulse, twinkle and shift colour. Your opponents see them on your pieces, and your animated king icon shows next to your name.' },
+    { icon: '💥', name: 'Kill animations', demo: 'kills', desc: 'Pawns shoot, knights leap and stomp, bishops slice pieces in half, rooks smash them to rubble, queens burn them to ash, kings punch them off the board. With sound.' },
+    { icon: '🎆', name: 'Victory finisher', demo: 'finisher', desc: 'Checkmate topples the enemy king with a CHECKMATE stamp, and every win ends in fireworks. Your opponent sees it too.' },
+    { icon: '🌠', name: 'Move trails', demo: 'trails', desc: 'Your moves leave a glowing streak of sparks across the board.' },
     { icon: '🔥', name: 'Emote reactions', desc: 'Send animated emotes that burst over the board in online games.' },
     { icon: '💬', name: 'Free chat', desc: 'Type your own messages in online games instead of only quick phrases.' },
     { icon: '♛', name: 'Custom rounds', desc: 'Any clock and any army: all queens, all bishops, a lone king against a full army, or build a position square by square. Against bots, friends, hosted matches and pass & play.' },
@@ -132,5 +141,5 @@
   ];
 
 
-  return { SENPAI, UNIVERSE_SKINS, EMOTES, skinOfTags, isSenpai, hasUniverse, tagsOf, parseTc, cleanChat, PERKS, BACK, FRONT, ARMIES, armyFen, isStandard, checkSetup, STANDARD_BOARD };
+  return { SENPAI, PRICE, TRIAL_DAYS, membership, UNIVERSE_SKINS, EMOTES, skinOfTags, isSenpai, hasUniverse, tagsOf, parseTc, cleanChat, PERKS, BACK, FRONT, ARMIES, armyFen, isStandard, checkSetup, STANDARD_BOARD };
 });

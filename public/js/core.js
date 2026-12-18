@@ -174,7 +174,7 @@
   // ------------------------------------------------------------ profile store
   const START = 100;
   const RATING_EPOCH = 2; // must match the servers: a new number resets ratings, peaks, puzzles solved and skins
-  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true, bg: 'none', killFx: true, othersSkins: true, trails: true, celebrate: true };
+  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true, bg: 'none', killFx: true, killStyle: 'epic', killTheme: 'classic', othersSkins: true, trails: true, celebrate: true };
   function defaultProfile(username) {
     return {
       v: 1, username: username || null, ratingEpoch: RATING_EPOCH,
@@ -294,7 +294,7 @@
   function serverToProfile(u, prev) {
     const p = normalize({
       username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history, ratingEpoch: u.ratingEpoch,
-      universe: !!u.universe, senpai: !!u.senpai, tags: Array.isArray(u.tags) ? u.tags : [],
+      universe: !!u.universe, senpai: !!u.senpai, tags: Array.isArray(u.tags) ? u.tags : [], membership: u.membership || null,
       puzzlesSolved: u.puzzlesSolved, recent: u.recent, progress: Object.assign({}, prev ? prev.progress : {}, u.progress || {}),
     });
     // achievements are only ever earned, never lost: keep the union of both sides
@@ -431,15 +431,41 @@
   // ------------------------------------------------------------ Universe (premium membership; see js/universe.js)
   CW.universe = {
     /** Universe perks are for signed-in members (and senpai); the server decides who is one */
-    has() { const p = store.profile; return !!(store.session && p && (p.universe || p.senpai)); },
+    has() {
+      const p = store.profile;
+      if (!(store.session && p)) return false;
+      if (p.senpai) return true;
+      const until = p.membership && p.membership.until;
+      return !!p.universe && !(until && until < Date.now()); // a trial or timed grant ends on its own
+    },
     senpai() { const p = store.profile; return !!(store.session && p && p.senpai); },
-    /** explain the perk and point to the Universe page */
-    upsell(what) {
+    membership() { const p = store.profile; return (store.session && p && p.membership) || {}; },
+    canTrial() { return !!store.session && !this.has() && !this.membership().trialUsed; },
+    /** the free trial: once per account */
+    async startTrial() {
+      if (!store.session) { CW.authModal('register'); return; }
+      try {
+        await CW.api.req('/api/universe/trial', { body: {} });
+        await CW.sync.pull();
+        CW.applyBackground();
+        CW.sound.play('unlock');
+        CW.toast(`🌌 Universe is yours for ${Universe.TRIAL_DAYS} days. Enjoy!`, 'good');
+        document.dispatchEvent(new CustomEvent('cw:profile'));
+      } catch (e) { CW.toast(e.message, 'bad'); }
+    },
+    /** explain the perk, offer the trial or a preview, and point to the Universe page */
+    upsell(what, preview) {
+      const acts = [{ label: 'Not now' }];
+      if (preview) acts.push({ label: '▶ Preview', onClick: () => { preview(); } });
+      acts.push(this.canTrial() || !store.session
+        ? { label: `Try free for ${Universe.TRIAL_DAYS} days`, cls: 'btn-primary', onClick: () => { this.startTrial(); } }
+        : { label: 'See Universe', cls: 'btn-primary', onClick: () => CW.go('#/universe') });
       CW.modal({
         title: '🌌 ' + what + ' is a Universe perk',
-        body: h('div', null, h('p', null, 'Universe members get animated skins, kill animations, backgrounds, free chat, custom rounds and a Universe name tag.'),
-          h('p', { class: 'muted small' }, 'See what is included and how to get it on the Universe page.')),
-        actions: [{ label: 'Not now' }, { label: 'See Universe', cls: 'btn-primary', onClick: () => CW.go('#/universe') }],
+        body: h('div', null, h('p', null, 'Universe members get animated skins everyone sees, kill animations, a victory finisher, emotes, free chat, custom armies and clocks, backgrounds and a Universe name tag.'),
+          h('p', { class: 'muted small' }, `${Universe.PRICE.month} a month or ${Universe.PRICE.year} a year. Never pay-to-win. `, h('a', { href: '#/universe' }, 'See everything')),
+          !store.session ? h('p', { class: 'muted small' }, 'Create a free account to start your trial.') : null),
+        actions: acts,
       });
     },
   };
@@ -447,9 +473,10 @@
   CW.look = {
     skin() { const id = store.settings().skin, sk = Pieces.SKINS.find(x => x.id === id); return sk && CW.skins.unlocked(sk) ? id : 'classic'; },
     board() { const id = store.settings().board, b = Pieces.BOARDS.find(x => x.id === id); return b && (!b.universe || CW.universe.has()) ? id : 'meadow'; },
-    killFx() { return CW.universe.has() && store.settings().killFx !== false; },
+    /** false, or the kill animation style for the board: { style: 'epic' | 'quick', theme } */
+    killFx() { const st = store.settings(); return CW.universe.has() && st.killFx !== false ? { style: st.killStyle || 'epic', theme: st.killTheme || 'classic' } : false; },
   };
-  CW.BACKGROUNDS = [['none', 'None'], ['nebula', 'Nebula'], ['aurora', 'Aurora'], ['ocean', 'Deep ocean'], ['sunset', 'Sunset'], ['ember', 'Embers'], ['sakura', 'Sakura night']];
+  CW.BACKGROUNDS = [['none', 'None'], ['nebula', 'Nebula'], ['aurora', 'Aurora'], ['ocean', 'Deep ocean'], ['sunset', 'Sunset'], ['ember', 'Embers'], ['sakura', 'Sakura night'], ['galaxy', 'Spiral galaxy'], ['matrix', 'Matrix rain'], ['storm', 'Thunderstorm'], ['lagoon', 'Lagoon'], ['synth', 'Synthwave sun']];
   CW.applyBackground = function () {
     const bg = store.profile && CW.universe.has() ? store.settings().bg : 'none';
     for (const c of [...document.body.classList]) if (c.startsWith('bg-')) document.body.classList.remove(c);

@@ -9,14 +9,35 @@
   // ------------------------------------------------------------ custom rounds (Universe perk)
   /** pick any clock: 1-180 minutes plus a 0-60 s increment */
   CW.customTcModal = function (cur, onPick) {
-    const [m0, i0] = /^\d+\+\d+$/.test(cur || '') ? cur.split('+') : ['7', '3'];
-    const mi = h('input', { type: 'number', min: 1, max: 180, value: m0, inputmode: 'numeric' }), ii = h('input', { type: 'number', min: 0, max: 60, value: i0, inputmode: 'numeric' });
+    const [m0, i0] = /^\d+\+\d+$/.test(cur || '') ? cur.split('+').map(Number) : [7, 3];
+    let mins = m0, inc = i0;
+    // the minutes slider moves in bigger steps further up, so 1-180 fits one slider
+    const MSTEPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 90, 105, 120, 150, 180];
+    const near = v => MSTEPS.reduce((bi, x, i) => Math.abs(x - v) < Math.abs(MSTEPS[bi] - v) ? i : bi, 0);
+    const big = h('div', { class: 'tc-big' }), kind = h('div', { class: 'tc-kind' });
+    const ms = h('input', { type: 'range', min: 0, max: MSTEPS.length - 1, step: 1, value: near(mins), 'aria-label': 'Minutes' });
+    const is = h('input', { type: 'range', min: 0, max: 60, step: 1, value: inc, 'aria-label': 'Increment in seconds' });
+    const mLab = h('b'), iLab = h('b');
+    const chips = h('div', { class: 'tc-presets' });
+    const presets = [['1+1', 'Bullet'], ['2+1', 'Bullet'], ['3+5', 'Blitz'], ['7+3', 'Blitz'], ['12+8', 'Rapid'], ['20+10', 'Rapid'], ['45+15', 'Classical'], ['90+30', 'Classical']];
+    const sync = () => {
+      const t = `${mins}+${inc}`, est = mins * 60 + inc * 40; // FIDE-style estimate for 40 moves
+      big.textContent = t; mLab.textContent = mins + ' min'; iLab.textContent = '+' + inc + ' s';
+      kind.textContent = (est < 180 ? '⚡ Bullet' : est < 600 ? '🔥 Blitz' : est < 3600 ? '⏳ Rapid' : '🐢 Classical') + ` · about ${Math.round(est * 2 / 60)} min a game`;
+      [...chips.children].forEach(c => c.classList.toggle('on', c.dataset.t === t));
+    };
+    presets.forEach(([t, k]) => chips.appendChild(h('button', { class: 'chip', 'data-t': t, onclick: () => { [mins, inc] = t.split('+').map(Number); ms.value = near(mins); is.value = inc; sync(); } }, t, h('small', null, k))));
+    ms.addEventListener('input', () => { mins = MSTEPS[+ms.value]; sync(); });
+    is.addEventListener('input', () => { inc = +is.value; sync(); });
+    sync();
     CW.modal({
-      title: '⏱ Custom round',
-      body: h('div', null, h('p', { class: 'muted small' }, 'Any clock you like: 1–180 minutes for each player, plus 0–60 seconds added after every move.'),
-        h('div', { class: 'grid grid-2' }, h('label', { class: 'field' }, h('span', null, 'Minutes'), mi), h('label', { class: 'field' }, h('span', null, 'Increment (seconds)'), ii))),
+      title: '⏱ Custom clock',
+      body: h('div', { class: 'tc-custom' }, h('div', { class: 'tc-face' }, big, kind), chips,
+        h('label', { class: 'tc-slide' }, h('span', null, 'Minutes each'), mLab, ms),
+        h('label', { class: 'tc-slide' }, h('span', null, 'Added per move'), iLab, is),
+        h('p', { class: 'muted small' }, 'Custom clocks can be rated or casual, your choice. Custom armies are always casual.')),
       actions: [{ label: 'Cancel' }, { label: 'Use this clock', cls: 'btn-primary', onClick: () => {
-        const t = `${Math.round(+mi.value)}+${Math.round(+ii.value)}`;
+        const t = `${mins}+${inc}`;
         if (!Universe.parseTc(t, null, true)) { CW.toast('Minutes 1–180, increment 0–60', 'bad'); return false; }
         onPick(t);
       } }],
@@ -672,18 +693,19 @@
           h('div', { class: 'row wrap' }, h('b', null, sk.name), h('span', { class: 'spacer' }), badge),
           h('div', { class: 'muted small' }, ach ? (un ? sk.desc : 'Unlock: ' + ach.desc) : sk.desc),
           un ? btn(s.skin === sk.id ? 'Equipped' : 'Equip', 'btn-sm ' + (s.skin === sk.id ? '' : 'btn-primary'), () => { store.setSetting('skin', sk.id); CW.sound.play('good'); render(); })
-            : sk.universe ? btn('🌌 Get Universe', 'btn-sm', () => CW.universe.upsell('This animated skin'))
+            : sk.universe ? h('div', { class: 'row', style: { gap: '6px' } }, btn('▶ Try it', 'btn-sm btn-primary', () => CW.uniPreview('skin', sk.id)), btn('🌌 Universe', 'btn-sm', () => CW.universe.upsell('This animated skin', () => CW.uniPreview('skin', sk.id))))
             : ach ? h('div', { class: 'muted small' }, 'Earn it in any game vs a bot or online.')
             : h('div', { class: 'progress gold' }, h('i', { style: { width: Math.min(100, sk.puzzles ? CW.skins.solved() / sk.puzzles * 100 : peak / sk.unlock * 100) + '%' } })));
       };
-      const grid = h('div', { class: 'grid grid-4', style: { marginTop: '14px' } });
-      Pieces.SKINS.filter(sk => !sk.achievement && !sk.universe).forEach(sk => grid.appendChild(card(sk)));
-      view.appendChild(grid);
-      view.appendChild(h('h2', { class: 'section-title' }, '🌌 Universe skins ', h('span', { class: 'muted small' }, 'animated')));
+      view.appendChild(h('h2', { class: 'section-title' }, '🌌 Universe skins ', h('span', { class: 'muted small' }, 'animated · your opponents see them')));
       view.appendChild(h('p', { class: 'muted' }, CW.universe.has() ? 'Your Universe membership unlocks every animated skin.' : 'Animated piece sets for Universe members. ', CW.universe.has() ? null : h('a', { href: '#/universe' }, 'What is Universe?')));
       const ug = h('div', { class: 'grid grid-4' });
       Pieces.SKINS.filter(sk => sk.universe).forEach(sk => ug.appendChild(card(sk)));
       view.appendChild(ug);
+      view.appendChild(h('h2', { class: 'section-title' }, '🏆 Rating & puzzle skins'));
+      const grid = h('div', { class: 'grid grid-4' });
+      Pieces.SKINS.filter(sk => !sk.achievement && !sk.universe).forEach(sk => grid.appendChild(card(sk)));
+      view.appendChild(grid);
       const achSkins = Pieces.SKINS.filter(sk => sk.achievement);
       const earned = achSkins.filter(sk => CW.skins.unlocked(sk)).length;
       view.appendChild(h('h2', { class: 'section-title' }, `🏅 Achievement skins `, h('span', { class: 'muted small' }, `${earned} / ${achSkins.length} earned`)));
@@ -770,6 +792,10 @@
       const kf = h('input', { type: 'checkbox', disabled: !uni }); kf.checked = uni && s.killFx !== false;
       kf.addEventListener('change', () => store.setSetting('killFx', kf.checked));
       uset.appendChild(h('label', { class: 'switch' }, h('span', null, '💥 Kill animations', h('span', { class: 'muted small' }, ' — captures fight back')), kf));
+      const kStyle = h('select', { disabled: !uni, 'aria-label': 'Kill animation style', onchange: e => store.setSetting('killStyle', e.target.value) }, [['epic', 'Epic (big & slow)'], ['quick', 'Quick']].map(([v, l]) => h('option', { value: v, selected: (s.killStyle || 'epic') === v }, l)));
+      const kTheme = h('select', { disabled: !uni, 'aria-label': 'Kill animation theme', onchange: e => store.setSetting('killTheme', e.target.value) }, [['classic', 'Classic'], ['inferno', '🔥 Inferno'], ['frost', '❄️ Frost'], ['void', '🟣 Void'], ['toxic', '☣️ Toxic']].map(([v, l]) => h('option', { value: v, selected: (s.killTheme || 'classic') === v }, l)));
+      uset.appendChild(h('label', { class: 'switch' }, h('span', null, '⚔️ Kill style & theme'), h('div', { class: 'row', style: { gap: '6px', width: '260px' } }, kStyle, kTheme)));
+      uset.appendChild(h('div', { class: 'btn-row' }, btn('▶ Preview kill animations', 'btn-sm', () => CW.uniPreview('kills')), btn('▶ Preview finisher', 'btn-sm', () => CW.uniPreview('finisher'))));
       for (const [k, l, d] of [['trails', '🌠 Move trails', 'your moves leave a glowing streak'], ['celebrate', '🎆 Victory finisher', 'checkmates topple the king, wins end in fireworks']]) {
         const i = h('input', { type: 'checkbox', disabled: !uni }); i.checked = uni && s[k] !== false;
         i.addEventListener('change', () => store.setSetting(k, i.checked));
@@ -788,6 +814,75 @@
     return () => document.removeEventListener('cw:auth', re);
   });
 
+
+  // ------------------------------------------------------------ Universe previews: try a perk before you have it
+  /** kind: 'kills' | 'finisher' | 'trails' | 'skin' (skin id in arg) */
+  CW.uniPreview = function (kind, arg) {
+    const fenOf = map => { const rows = []; for (let r = 8; r >= 1; r--) { let row = '', e = 0; for (const f of 'abcdefgh') { const c = map[f + r]; if (!c) { e++; continue; } if (e) { row += e; e = 0; } row += c[0] === 'w' ? c[1].toUpperCase() : c[1]; } rows.push(row + (e || '')); } return rows.join('/') + ' w - - 0 1'; };
+    const st = store.settings();
+    const boardEl = h('div', { class: 'uni-prev-board' });
+    const cap = h('div', { class: 'uni-prev-cap' });
+    const styleSeg = h('div', { class: 'seg seg-sm' }), themeSel = h('select', { 'aria-label': 'Kill theme' });
+    const ko = { style: st.killStyle || 'epic', theme: st.killTheme || 'classic' };
+    const skin = kind === 'skin' ? arg : (CW.universe.has() ? CW.look.skin() : 'nebula');
+    const board = new ChessBoard(boardEl, { skin, theme: CW.look.board(), coords: false, showDests: false, killFx: kind === 'kills' ? ko : false, trails: kind === 'trails' || kind === 'skin' ? { w: true, b: true } : null, animate: true });
+    let timers = [], alive = true;
+    const at = (ms, fn) => timers.push(setTimeout(() => { if (alive) fn(); }, ms));
+    const titles = { kills: '💥 Kill animations', finisher: '🎆 Victory finisher', trails: '🌠 Move trails', skin: '✨ ' + ((Pieces.SKINS.find(x => x.id === arg) || {}).name || 'Animated skin') };
+    let loop;
+    if (kind === 'kills') {
+      const K = { wk: 'wk', bk: 'bk' };
+      const demos = [
+        ['Pawn: the shot', 'e4', 'd5', 'wp', 'bn'], ['Knight: leap and stomp', 'c3', 'd5', 'wn', 'bp'], ['Bishop: the slash', 'b3', 'e6', 'wb', 'bn'],
+        ['Rook: battering ram', 'a5', 'e5', 'wr', 'bb'], ['Queen: lightning', 'd1', 'd6', 'wq', 'br'], ['King: royal punch', 'e3', 'e4', 'wk', 'bp'],
+      ];
+      let i = 0;
+      loop = () => {
+        const [name, from, to, a, v] = demos[i++ % demos.length];
+        const map = { h8: K.bk, [from]: a, [to]: v }; if (a !== 'wk') map.h1 = K.wk;
+        cap.textContent = name;
+        board.setPosition(fenOf(map), { animate: false });
+        const after = Object.assign({}, map); delete after[from]; after[to] = a;
+        at(500, () => board.setPosition(fenOf(after), { lastMove: [from, to] }));
+        at(ko.style === 'quick' ? 1900 : 2700, loop);
+      };
+      const draw = () => { styleSeg.innerHTML = ''; [['epic', 'Epic'], ['quick', 'Quick']].forEach(([v, l]) => styleSeg.appendChild(h('button', { class: ko.style === v ? 'on' : '', onclick: () => { ko.style = v; draw(); if (CW.universe.has()) store.setSetting('killStyle', v); } }, l))); };
+      draw();
+      [['classic', 'Classic'], ['inferno', '🔥 Inferno'], ['frost', '❄️ Frost'], ['void', '🟣 Void'], ['toxic', '☣️ Toxic']].forEach(([v, l]) => themeSel.appendChild(h('option', { value: v, selected: ko.theme === v }, l)));
+      themeSel.onchange = () => { ko.theme = themeSel.value; if (CW.universe.has()) store.setSetting('killTheme', ko.theme); };
+    } else if (kind === 'finisher') {
+      loop = () => {
+        cap.textContent = 'Checkmate!';
+        const before = 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2';
+        board.setPosition(before, { animate: false });
+        at(500, () => {
+          board.setPosition('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3', { lastMove: ['d8', 'h4'], check: 'e1' });
+          at(450, () => CW.finale && CW.finale({ gv: { board }, result: '0-1', reason: 'checkmate', uni: true }));
+        });
+        at(5200, loop);
+      };
+    } else {
+      const line = [['e2', 'e4'], ['e7', 'e5'], ['g1', 'f3'], ['b8', 'c6'], ['f1', 'c4'], ['g8', 'f6'], ['b1', 'c3'], ['f8', 'c5']];
+      loop = () => {
+        const c = new ChessCore.Chess();
+        cap.textContent = kind === 'skin' ? 'Animated pieces: your opponents see them too' : 'Every move leaves a streak of sparks';
+        board.setPosition(c.fen(), { animate: false });
+        line.forEach(([f, t], k) => at(700 + k * 750, () => { c.move({ from: f, to: t }); board.setPosition(c.fen(), { lastMove: [f, t] }); }));
+        at(700 + line.length * 750 + 1200, loop);
+      };
+    }
+    const owned = CW.universe.has();
+    const body = h('div', { class: 'uni-prev' }, boardEl, cap,
+      kind === 'kills' ? h('div', { class: 'row uni-prev-opts' }, h('span', { class: 'muted small' }, 'Style'), styleSeg, h('span', { class: 'muted small' }, 'Theme'), themeSel) : null,
+      owned ? null : h('p', { class: 'muted small', style: { textAlign: 'center' } }, 'This is a preview. Universe members get it in every game.'));
+    const acts = [{ label: 'Close' }];
+    if (!owned) acts.push(CW.universe.canTrial() || store.isGuest()
+      ? { label: `Try free for ${Universe.TRIAL_DAYS} days`, cls: 'btn-primary', onClick: () => { CW.universe.startTrial(); } }
+      : { label: 'Get Universe', cls: 'btn-primary', onClick: () => CW.go('#/universe') });
+    CW.modal({ title: titles[kind] + (owned ? '' : ' · preview'), body, actions: acts, onClose: () => { alive = false; timers.forEach(clearTimeout); board.destroy(); } });
+    requestAnimationFrame(() => loop());
+  };
+
   // ------------------------------------------------------------ UNIVERSE (premium membership)
   CW.route('universe', view => {
     let members = null, msg = '';
@@ -799,42 +894,85 @@
         h('div', { class: 'uni-hero-in' },
           h('div', { class: 'uni-logo' }, '🌌'),
           h('h1', null, 'Chess World ', h('span', { class: 'uni-word' }, 'Universe')),
-          h('p', null, on ? (senpai ? 'You are senpai: every Universe perk is yours, and you decide who else gets Universe.' : 'You are a Universe member. Thank you! Every perk below is unlocked.')
-            : 'The premium Chess World membership. Animated skins, kill animations, backgrounds, free chat, custom rounds and more.'),
-          on ? h('div', null, CW.nameTags(store.profile.tags)) : null)));
+          h('p', null, on ? (senpai ? 'You are senpai: every Universe perk is yours, and you decide who else gets Universe.' : CW.universe.membership().trial ? 'Your free trial is on: every perk below is unlocked. Enjoy!' : 'You are a Universe member. Thank you! Every perk below is unlocked.')
+            : `The premium Chess World membership, from ${Universe.PRICE.month} a month. Animated skins, kill animations, a victory finisher, backgrounds, free chat, custom rounds and more. Never pay-to-win.`),
+          on ? h('div', null, CW.nameTags(store.profile.tags))
+            : h('div', { class: 'btn-row', style: { justifyContent: 'center' } },
+              CW.universe.canTrial() || store.isGuest() ? btn(`🎁 Try free for ${Universe.TRIAL_DAYS} days`, 'btn-primary', () => CW.universe.startTrial()) : null,
+              btn('See plans', '', () => { const el = view.querySelector('.uni-get'); if (el) el.scrollIntoView({ behavior: 'smooth' }); }),
+              btn('▶ Demo', 'btn-ghost', () => CW.uniPreview('kills'))))));
       const grid = h('div', { class: 'grid grid-3 uni-perks' });
-      Universe.PERKS.forEach(p => grid.appendChild(h('div', { class: 'card uni-perk' }, h('div', { class: 'uni-pi' }, p.icon), h('h3', null, p.name), h('p', { class: 'muted small' }, p.desc))));
+      Universe.PERKS.forEach(p => grid.appendChild(h('div', { class: 'card uni-perk' }, h('div', { class: 'uni-pi' }, p.icon), h('h3', null, p.name), h('p', { class: 'muted small' }, p.desc),
+        p.demo ? btn('▶ ' + (on ? 'Watch' : 'Preview'), 'btn-sm uni-demo', () => CW.uniPreview(p.demo, p.demo === 'skin' ? Universe.UNIVERSE_SKINS[0] : null)) : null)));
       view.appendChild(grid);
       view.appendChild(h('div', { class: 'card uni-fair' }, h('h3', null, '⚖️ Never pay-to-win'),
         h('p', { class: 'muted small', style: { margin: 0 } }, 'Universe is looks, fun and freedom only. It never changes ratings, matchmaking, bot strength, hints, analysis or anything else that helps you win. Custom-army games are always casual, and everyone can play every bot, puzzle, lesson and game mode for free.')));
-      if (!on) {
-        view.appendChild(h('div', { class: 'card uni-get' }, h('h2', null, 'How to get Universe'),
-          store.isGuest()
-            ? h('div', null, h('p', null, 'Universe belongs to your account, so first create an account or sign in.'), btn('Sign in or create an account', 'btn-primary', () => CW.authModal('register')))
-            : h('div', null, h('p', null, 'Universe is given out by senpai (', h('b', null, Universe.SENPAI), '), who runs Chess World. Message senpai with your username: ', h('b', null, store.displayName()), '.'),
-              h('p', { class: 'muted small' }, 'Once senpai has added you, sign out and back in (or reload) and the perks unlock.'))));
-      } else {
+      if (!senpai) view.appendChild(priceCard(on));
+      if (on) {
         view.appendChild(h('div', { class: 'card' }, h('h2', null, 'Use your perks'), h('div', { class: 'btn-row' },
           btn('✨ Animated skins', 'btn-primary', () => CW.go('#/skins')), btn('🌌 Background & kill animations', '', () => CW.go('#/profile')), btn('⏱ Custom round', '', () => CW.go('#/play')))));
       }
       if (senpai) {
         const name = h('input', { type: 'text', placeholder: 'Username', maxlength: 20, autocapitalize: 'off', spellcheck: 'false' });
+        const len = h('select', { 'aria-label': 'How long' }, h('option', { value: '30' }, '1 month'), h('option', { value: '365' }, '1 year'), h('option', { value: '' }, 'For good'));
         const act = async on => {
           const u = name.value.trim(); if (!u) return;
-          try { const d = await CW.api.req('/api/universe/grant', { body: { username: u, on } }); msg = `${d.username} ${d.universe ? 'now has' : 'no longer has'} Universe.`; CW.toast(msg, 'good'); name.value = ''; await load(); }
+          try { const d = await CW.api.req('/api/universe/grant', { body: { username: u, on, days: on ? Number(len.value) || null : null } }); msg = `${d.username} ${d.universe ? 'now has' : 'no longer has'} Universe.`; CW.toast(msg, 'good'); name.value = ''; await load(); }
           catch (e) { CW.toast(e.message, 'bad'); }
         };
         const list = h('div', { class: 'uni-members' });
         if (members == null) list.appendChild(h('p', { class: 'muted small' }, 'Loading members…'));
         else if (!members.length) list.appendChild(h('p', { class: 'muted small' }, 'Nobody has Universe yet.'));
         else members.slice().sort((a, b) => (b.since || 0) - (a.since || 0)).forEach(mb => list.appendChild(h('div', { class: 'row uni-member' },
-          h('b', null, mb.username), h('span', { class: 'muted small' }, mb.since ? ' since ' + new Date(mb.since).toLocaleDateString() : ''), h('span', { class: 'spacer' }),
+          h('b', null, mb.username), h('span', { class: 'muted small' }, (mb.trial ? ' 🎁 trial' : '') + (mb.since ? ' since ' + new Date(mb.since).toLocaleDateString() : '') + (mb.until ? ' · until ' + new Date(mb.until).toLocaleDateString() : ' · for good')), h('span', { class: 'spacer' }),
           btn('Remove', 'btn-sm btn-danger', async () => { if (await CW.confirm('Remove Universe?', `Take Universe away from ${mb.username}?`, 'Remove', 'btn-danger')) { name.value = mb.username; act(false); } }))));
         view.appendChild(h('div', { class: 'card uni-admin' }, h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, '★ Senpai panel'), h('span', { class: 'spacer' }), btn('🛡 Admin panel', 'btn-sm', () => CW.go('#/admin'))),
           h('p', { class: 'muted small' }, 'Give Universe to a player by their username, or take it back.'),
-          h('form', { class: 'copy-row', onsubmit: e => { e.preventDefault(); act(true); } }, name, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Give Universe')),
+          h('form', { class: 'copy-row', onsubmit: e => { e.preventDefault(); act(true); } }, name, len, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Give Universe')),
+          h('p', { class: 'muted small' }, 'Players who picked a plan show up under ', h('a', { href: '#/admin' }, 'Requests in the admin panel'), '.'),
           h('h3', { style: { marginTop: '16px' } }, `Members${members ? ' (' + members.length + ')' : ''}`), list));
       }
+    }
+    /** the plans, the free trial, and where your membership stands */
+    function priceCard(on) {
+      const ms = CW.universe.membership(), P = Universe.PRICE;
+      const daysLeft = ms.until ? Math.max(0, Math.ceil((ms.until - Date.now()) / 864e5)) : null;
+      const req = ms.request;
+      const plan = (id, name, price, per, note, best) => h('div', { class: 'uni-plan' + (best ? ' best' : '') + (req && req.plan === id ? ' picked' : '') },
+        best ? h('div', { class: 'uni-best' }, 'Best value') : null,
+        h('div', { class: 'uni-plan-name' }, name),
+        h('div', { class: 'uni-price' }, price, h('span', null, per)),
+        h('div', { class: 'muted small' }, note),
+        store.isGuest() ? null
+          : req && req.plan === id ? h('div', { class: 'uni-asked' }, '✓ Requested ' + new Date(req.at).toLocaleDateString())
+          : on && !ms.trial ? null
+          : btn('Get ' + name.toLowerCase(), best ? 'btn-primary' : '', () => ask(id)));
+      const status = on
+        ? h('div', { class: 'uni-status' + (ms.trial ? ' trial' : '') }, ms.trial
+          ? `🎁 Free trial: ${daysLeft} day${daysLeft === 1 ? '' : 's'} left (ends ${new Date(ms.until).toLocaleDateString()}). Pick a plan to keep your perks.`
+          : ms.until ? `🌌 Universe until ${new Date(ms.until).toLocaleDateString()} (${daysLeft} day${daysLeft === 1 ? '' : 's'} left).` : '🌌 Universe for good. Thank you!')
+        : null;
+      const trial = !on && !store.isGuest() && !ms.trialUsed
+        ? h('div', { class: 'uni-trial' }, h('div', null, h('b', null, `Try every perk free for ${Universe.TRIAL_DAYS} days`), h('div', { class: 'muted small' }, 'No card, nothing to cancel. It just ends, and nothing you earned is lost.')),
+          btn(`🎁 Start free trial`, 'btn-primary', () => CW.universe.startTrial()))
+        : null;
+      const how = store.isGuest()
+        ? h('div', { class: 'uni-how' }, h('p', null, 'Universe belongs to your account, so first create a free account or sign in. New accounts get a ', h('b', null, `${Universe.TRIAL_DAYS}-day free trial`), '.'), btn('Create account or sign in', 'btn-primary', () => CW.authModal('register')))
+        : req ? h('div', { class: 'uni-how' }, h('p', null, `You asked for the ${req.plan === 'year' ? 'yearly' : 'monthly'} plan. Senpai (`, h('b', null, Universe.SENPAI), ') will get in touch about paying and switch it on for ', h('b', null, store.displayName()), '. Your perks unlock by themselves when it does.'),
+          btn('Cancel request', 'btn-sm btn-ghost', () => ask(null)))
+        : !on || ms.trial ? h('p', { class: 'muted small uni-how' }, 'Payments are handled by senpai (', h('b', null, Universe.SENPAI), ') for now: pick a plan, and your perks switch on as soon as senpai confirms.') : null;
+      return h('div', { class: 'card uni-get' }, h('h2', null, on && !ms.trial ? 'Your membership' : 'Get Universe'), status, trial,
+        (!on || ms.trial) ? h('div', { class: 'uni-plans' },
+          plan('month', 'Monthly', P.month, ' / month', 'Cancel any time'),
+          plan('year', 'Yearly', P.year, ' / year', `Save ${P.yearSaves} vs monthly`, true)) : null, how);
+    }
+    async function ask(planId) {
+      try {
+        const d = await CW.api.req('/api/universe/request', { body: planId ? { plan: planId } : { cancel: true } });
+        if (d.user) { store.profile.membership = d.user.membership; store.save(); }
+        CW.toast(planId ? 'Request sent to senpai 🌌' : 'Request cancelled', 'good');
+      } catch (e) { CW.toast(e.message, 'bad'); }
+      render();
     }
     async function load() {
       if (!CW.universe.senpai()) return;
@@ -851,7 +989,7 @@
   // ------------------------------------------------------------ ADMIN (senpai only): find accounts, ban, give Universe
   CW.route('admin', view => {
     let q = '', filter = 'all', data = null, busy = false, alive = true;
-    const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🛡 Admin panel'), h('p', { class: 'muted' }, 'Senpai only. Find any account, ban or unban it, and give or take Universe.')));
+    const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🛡 Admin panel'), h('p', { class: 'muted' }, 'Senpai only. Find any account, ban or unban it, see who asked for Universe, and give or take it.')));
     const body = h('div');
     view.append(head, body);
     function render() {
@@ -861,13 +999,13 @@
         return;
       }
       const t = data ? data.totals : {};
-      body.appendChild(h('div', { class: 'grid grid-4 adm-totals' }, [['👥', 'Players', t.players], ['🟢', 'Online now', t.online], ['🌌', 'Universe', t.universe], ['⛔', 'Banned', t.banned]]
+      body.appendChild(h('div', { class: 'grid adm-totals' }, [['👥', 'Players', t.players], ['🟢', 'Online now', t.online], ['🌌', 'Universe', t.universe], ['📨', 'Requests', t.requests], ['⛔', 'Banned', t.banned]]
         .map(([i, l, v]) => h('div', { class: 'card adm-stat' }, h('div', { class: 'adm-n' }, v == null ? '…' : String(v)), h('div', { class: 'muted small' }, i + ' ' + l)))));
       const search = h('input', { type: 'search', placeholder: 'Search usernames…', value: q, maxlength: 20, autocapitalize: 'off', spellcheck: 'false' });
       let deb = null;
       search.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => { q = search.value.trim(); load(); }, 250); });
       const seg = h('div', { class: 'seg' });
-      [['all', 'Everyone'], ['universe', '🌌 Universe'], ['banned', '⛔ Banned']].forEach(([v, l]) => seg.appendChild(h('button', { class: filter === v ? 'on' : '', onclick: () => { filter = v; load(); } }, l)));
+      [['all', 'Everyone'], ['requests', '📨 Requests' + (t.requests ? ' (' + t.requests + ')' : '')], ['universe', '🌌 Universe'], ['banned', '⛔ Banned']].forEach(([v, l]) => seg.appendChild(h('button', { class: filter === v ? 'on' : '', onclick: () => { filter = v; load(); } }, l)));
       const card = h('div', { class: 'card' }, h('div', { class: 'row adm-bar' }, search, seg));
       const list = h('div', { class: 'adm-list' });
       if (!data) list.appendChild(h('p', { class: 'muted' }, 'Loading…'));
@@ -878,16 +1016,22 @@
       if (document.activeElement === document.body && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
     }
     function row(u) {
+      const ms = u.membership || {};
       const status = u.banned ? h('span', { class: 'badge red' }, '⛔ Banned') : null;
+      const uni = u.senpai ? null : ms.request && (!u.universe || ms.trial)
+        ? h('div', { class: 'small adm-req' }, `📨 Wants the ${ms.request.plan === 'year' ? 'yearly (' + Universe.PRICE.year + ')' : 'monthly (' + Universe.PRICE.month + ')'} plan · asked ${new Date(ms.request.at).toLocaleDateString()}`)
+        : u.universe ? h('div', { class: 'small muted' }, (ms.trial ? '🎁 Free trial' : '🌌 Universe') + (ms.until ? ' until ' + new Date(ms.until).toLocaleDateString() : ' for good'))
+        : null;
       const info = h('div', { class: 'adm-info' },
         h('div', null, h('b', null, u.username), CW.nameTags(u.tags), ' ', status),
         h('div', { class: 'muted small' }, `Online ${u.ratings.online} · Bots ${u.ratings.bots} · Puzzles ${u.ratings.puzzles} · ${u.games} games` + (u.created ? ' · joined ' + new Date(u.created).toLocaleDateString() : '')),
+        uni,
         u.banned ? h('div', { class: 'small adm-reason' }, 'Reason: ' + (u.banned.reason || '(none given)') + ' · ' + new Date(u.banned.at).toLocaleDateString()) : null);
       const acts = h('div', { class: 'adm-acts' });
       if (!u.senpai) {
-        acts.appendChild(u.universe
-          ? btn('Remove Universe', 'btn-sm', () => grant(u, false))
-          : btn('🌌 Give Universe', 'btn-sm', () => grant(u, true)));
+        const wants = ms.request && ms.request.plan;
+        if (u.universe && !ms.trial) acts.appendChild(btn('Remove Universe', 'btn-sm', () => grant(u, false)));
+        else acts.appendChild(btn('🌌 Give Universe', wants ? 'btn-sm btn-primary' : 'btn-sm', () => grantModal(u, wants)));
         acts.appendChild(u.banned ? btn('Unban', 'btn-sm btn-primary', () => ban(u, false)) : btn('⛔ Ban', 'btn-sm btn-danger', () => banModal(u)));
       } else acts.appendChild(h('span', { class: 'muted small' }, 'That\'s you'));
       return h('div', { class: 'adm-row' + (u.banned ? ' banned' : '') }, info, acts);
@@ -907,9 +1051,21 @@
       catch (e) { CW.toast(e.message, 'bad'); }
       busy = false; load();
     }
-    async function grant(u, on) {
+    function grantModal(u, wants) {
+      let days = wants === 'year' ? 365 : 30;
+      const opts = h('div', { class: 'seg' });
+      const draw = () => { opts.innerHTML = ''; [[30, '1 month'], [365, '1 year'], [0, 'For good']].forEach(([d, l]) => opts.appendChild(h('button', { class: days === d ? 'on' : '', onclick: () => { days = d; draw(); } }, l))); };
+      draw();
+      CW.modal({
+        title: `Give ${u.username} Universe`,
+        body: h('div', null, wants ? h('p', null, `They asked for the ${wants === 'year' ? 'yearly' : 'monthly'} plan. Only give it once they have paid.`) : h('p', null, 'How long for?'), opts,
+          h('p', { class: 'muted small' }, 'A month or a year ends by itself; give it again to renew.')),
+        actions: [{ label: 'Cancel' }, { label: 'Give Universe', cls: 'btn-primary', onClick: () => { grant(u, true, days); } }],
+      });
+    }
+    async function grant(u, on, days) {
       if (busy) return; busy = true;
-      try { await CW.api.req('/api/universe/grant', { body: { username: u.username, on } }); CW.toast(on ? `${u.username} now has Universe` : `${u.username} no longer has Universe`, 'good'); }
+      try { await CW.api.req('/api/universe/grant', { body: { username: u.username, on, days: days || null } }); CW.toast(on ? `${u.username} now has Universe` : `${u.username} no longer has Universe`, 'good'); }
       catch (e) { CW.toast(e.message, 'bad'); }
       busy = false; load();
     }

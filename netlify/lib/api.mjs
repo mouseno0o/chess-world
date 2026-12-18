@@ -67,7 +67,7 @@ function newUserRecord(username, salt, hash) {
   };
 }
 function publicUser(u) {
-  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch, universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), tags: Universe.tagsOf(u) };
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch, universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), tags: Universe.tagsOf(u), membership: Universe.membership(u) };
 }
 function profileCard(u) {
   return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10), tags: Universe.tagsOf(u), banned: !!u.banned };
@@ -76,8 +76,10 @@ function bannedMsg(u) { return 'This account has been banned' + (u.banned && u.b
 /** what senpai's admin panel shows about an account */
 function adminView(u) {
   return { username: u.username, created: u.created || null, ratings: u.ratings, games: totalGames(u.games.online) + totalGames(u.games.bots), puzzles: u.puzzlesSolved || 0,
-    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), banned: u.banned || null, tags: Universe.tagsOf(u) };
+    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), banned: u.banned || null, tags: Universe.tagsOf(u), membership: Universe.membership(u) };
 }
+/** asked senpai for Universe and doesn't have it yet (or is only on the free trial) */
+const wantsUniverse = u => !!u.universeRequest && (!Universe.hasUniverse(u) || !!(u.universe && u.universe.trial));
 function lbEntry(u) {
   return { username: u.username, ratings: u.ratings, peaks: u.peaks, games: { online: totalGames(u.games.online), bots: totalGames(u.games.bots) }, puzzlesSolved: u.puzzlesSolved, ratingEpoch: u.ratingEpoch, tags: Universe.tagsOf(u) };
 }
@@ -544,12 +546,14 @@ export function createApi(store, options = {}) {
       if (!sess.user || !Universe.isSenpai(sess.user.username)) throw new HttpError(403, 'Only senpai can do that');
       const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 20);
       const filter = url.searchParams.get('filter');
-      const [keys, bans, uni, online] = await Promise.all([store.list('users/'), read('bans'), read('universe'), onlineCount()]);
+      const [keys, bans, uni, reqs, online] = await Promise.all([store.list('users/'), read('bans'), read('universe'), read('uni-requests'), onlineCount()]);
       const all = keys.map(k => k.slice(6));
-      let pick = filter === 'banned' ? Object.keys((bans && bans.list) || {}) : filter === 'universe' ? Object.keys((uni && uni.members) || {}) : all;
+      const live = l => Object.keys(l || {}).filter(k => !l[k].until || l[k].until > Date.now());
+      let pick = filter === 'banned' ? Object.keys((bans && bans.list) || {}) : filter === 'universe' ? live(uni && uni.members) : filter === 'requests' ? Object.keys((reqs && reqs.list) || {}) : all;
       if (q) pick = pick.filter(k => k.includes(q)).sort((a, b) => (a === q ? -1 : b === q ? 1 : 0));
-      const users = (await Promise.all(pick.slice(-50).reverse().map(k => read('users/' + k)))).filter(Boolean).map(adminView);
-      return respond(200, { users, totals: { players: all.length, banned: Object.keys((bans && bans.list) || {}).length, universe: Object.keys((uni && uni.members) || {}).length, online } });
+      let users = (await Promise.all(pick.slice(-50).reverse().map(k => read('users/' + k)))).filter(Boolean);
+      if (filter === 'requests') users = users.filter(wantsUniverse);
+      return respond(200, { users: users.map(adminView), totals: { players: all.length, banned: Object.keys((bans && bans.list) || {}).length, universe: live(uni && uni.members).length, requests: Object.keys((reqs && reqs.list) || {}).length, online } });
     }
     if (p === '/api/admin/ban' && m === 'POST') {
       if (!sess.user || !Universe.isSenpai(sess.user.username)) throw new HttpError(403, 'Only senpai can do that');
@@ -584,7 +588,7 @@ export function createApi(store, options = {}) {
     if (p === '/api/universe/members') {
       if (!sess.user || !Universe.isSenpai(sess.user.username)) throw new HttpError(403, 'Only senpai can do that');
       const list = (await read('universe')) || { members: {} };
-      return respond(200, { members: Object.values(list.members) });
+      return respond(200, { members: Object.values(list.members).filter(x => !x.until || x.until > Date.now()) });
     }
     if (p === '/api/universe/grant' && m === 'POST') {
       if (!sess.user || !Universe.isSenpai(sess.user.username)) throw new HttpError(403, 'Only senpai can do that');
@@ -593,11 +597,39 @@ export function createApi(store, options = {}) {
       if (!USERNAME_RE.test(key)) throw new HttpError(404, 'No player with that username');
       if (Universe.isSenpai(key)) throw new HttpError(400, 'Senpai always has Universe');
       const on = b.on !== false, since = Date.now();
-      const u = await update('users/' + key, u => { if (!u) return undefined; u.universe = on ? { on: true, since } : { on: false, since: null }; return u; });
+      const days = Number(b.days) > 0 ? Math.min(3650, Math.round(Number(b.days))) : null; // a month, a year, or for good
+      const until = on && days ? since + days * 864e5 : null;
+      const u = await update('users/' + key, u => { if (!u) return undefined; u.universe = on ? { on: true, since, until } : { on: false, since: null }; if (on) delete u.universeRequest; return u; });
       if (!u) throw new HttpError(404, 'No player with that username');
-      await update('universe', l => { l = l || { members: {} }; if (on) l.members[key] = { username: u.username, since }; else delete l.members[key]; return l; });
+      await update('universe', l => { l = l || { members: {} }; if (on) l.members[key] = { username: u.username, since, until }; else delete l.members[key]; return l; });
+      if (on) await update('uni-requests', l => { if (!l || !l.list || !l.list[key]) return undefined; delete l.list[key]; return l; });
       await updateLeaderboard(u);
       return respond(200, { username: u.username, universe: Universe.hasUniverse(u) });
+    }
+    // ---- players: a free trial (once per account) and asking senpai for Universe
+    if (p === '/api/universe/trial' && m === 'POST') {
+      if (!sess.user) throw new HttpError(403, 'Create an account to try Universe');
+      let why = null;
+      const until = Date.now() + Universe.TRIAL_DAYS * 864e5;
+      const u = await update('users/' + sess.user.key, u => {
+        if (!u) return undefined;
+        if (Universe.hasUniverse(u)) { why = 'You already have Universe'; return undefined; }
+        if (u.universeTrialUsed) { why = 'You have already used your free trial'; return undefined; }
+        u.universe = { on: true, since: Date.now(), until, trial: true }; u.universeTrialUsed = true; return u;
+      });
+      if (why || !u) throw new HttpError(400, why || 'Try again');
+      await update('universe', l => { l = l || { members: {} }; l.members[u.key] = { username: u.username, since: Date.now(), until, trial: true }; return l; });
+      await updateLeaderboard(u);
+      return respond(200, { user: publicUser(u) });
+    }
+    if (p === '/api/universe/request' && m === 'POST') {
+      if (!sess.user) throw new HttpError(403, 'Create an account first');
+      const b = await body(req);
+      if (!b.cancel && Universe.hasUniverse(sess.user) && !(sess.user.universe && sess.user.universe.trial)) throw new HttpError(400, 'You already have Universe');
+      const rq = { plan: b.plan === 'year' ? 'year' : 'month', at: Date.now() };
+      const u = await update('users/' + sess.user.key, u => { if (!u) return undefined; if (b.cancel) delete u.universeRequest; else u.universeRequest = rq; return u; });
+      await update('uni-requests', l => { l = l || { list: {} }; if (b.cancel) delete l.list[u.key]; else l.list[u.key] = { username: u.username, plan: rq.plan, at: rq.at }; return l; });
+      return respond(200, { user: publicUser(u) });
     }
     if (p === '/api/progress' && m === 'POST') {
       if (!sess.user) throw new HttpError(403, 'Guests cannot save progress');

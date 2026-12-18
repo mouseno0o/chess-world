@@ -87,7 +87,7 @@ function publicUser(u) {
   return {
     username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games,
     puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch,
-    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), tags: Universe.tagsOf(u),
+    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), tags: Universe.tagsOf(u), membership: Universe.membership(u),
   };
 }
 function profileCard(u) {
@@ -165,11 +165,13 @@ function customFen(sess, fen) {
   if (r.error) throw Object.assign(new Error(r.error), { status: 400 });
   return Universe.isStandard(r.fen) ? null : r.fen;
 }
+/** asked senpai for Universe and doesn't have it yet (or is only on the free trial) */
+const wantsUniverse = u => !!u.universeRequest && (!Universe.hasUniverse(u) || !!(u.universe && u.universe.trial));
 function bannedMsg(u) { return 'This account has been banned' + (u.banned && u.banned.reason ? ': ' + u.banned.reason : '.'); }
 /** what the admin panel shows about an account */
 function adminView(u) {
   return { username: u.username, created: u.created || null, ratings: u.ratings, games: totalGames(u.games.online) + totalGames(u.games.bots), puzzles: u.puzzlesSolved || 0,
-    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), banned: u.banned || null, tags: Universe.tagsOf(u) };
+    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), banned: u.banned || null, tags: Universe.tagsOf(u), membership: Universe.membership(u) };
 }
 function makeChallenge(sess, b) {
   const tc = Universe.parseTc(b.tc, TIME_CONTROLS, Universe.hasUniverse(sess.user)) ? String(b.tc) : '10+0';
@@ -536,9 +538,9 @@ async function api(req, res, url) {
     const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 20);
     const all = Object.values(db.users);
     const filter = url.searchParams.get('filter');
-    const hits = all.filter(u => (!q || u.key.includes(q)) && (filter !== 'banned' || u.banned) && (filter !== 'universe' || (u.universe && u.universe.on)))
+    const hits = all.filter(u => (!q || u.key.includes(q)) && (filter !== 'banned' || u.banned) && (filter !== 'universe' || Universe.hasUniverse(u)) && (filter !== 'requests' || wantsUniverse(u)))
       .sort((a, b) => (q ? (a.key === q ? -1 : b.key === q ? 1 : 0) : 0) || (b.created || 0) - (a.created || 0)).slice(0, 50).map(adminView);
-    return json(res, 200, { users: hits, totals: { players: all.length, banned: all.filter(u => u.banned).length, universe: all.filter(u => u.universe && u.universe.on).length, online: onlineCount() } });
+    return json(res, 200, { users: hits, totals: { players: all.length, banned: all.filter(u => u.banned).length, universe: all.filter(u => Universe.hasUniverse(u)).length, requests: all.filter(wantsUniverse).length, online: onlineCount() } });
   }
   if (p === '/api/admin/ban' && m === 'POST') {
     if (!sess || !sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
@@ -558,7 +560,7 @@ async function api(req, res, url) {
   // ---- senpai (the site owner) gives and takes Universe
   if (p === '/api/universe/members') {
     if (!sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
-    const members = Object.values(db.users).filter(u => u.universe && u.universe.on).map(u => ({ username: u.username, since: u.universe.since }));
+    const members = Object.values(db.users).filter(u => !Universe.isSenpai(u.username) && Universe.hasUniverse(u)).map(u => ({ username: u.username, since: u.universe.since, until: u.universe.until || null, trial: !!u.universe.trial }));
     return json(res, 200, { members });
   }
   if (p === '/api/universe/grant' && m === 'POST') {
@@ -567,9 +569,33 @@ async function api(req, res, url) {
     const u = db.users[String(b.username || '').trim().toLowerCase()];
     if (!u) return json(res, 404, { error: 'No player with that username' });
     if (Universe.isSenpai(u.username)) return json(res, 400, { error: 'Senpai always has Universe' });
-    u.universe = b.on === false ? { on: false, since: null } : { on: true, since: Date.now() };
+    const days = Number(b.days) > 0 ? Math.min(3650, Math.round(Number(b.days))) : null; // a month, a year, or for good
+    u.universe = b.on === false ? { on: false, since: null } : { on: true, since: Date.now(), until: days ? Date.now() + days * 864e5 : null };
+    if (b.on !== false) delete u.universeRequest;
     save();
     return json(res, 200, { username: u.username, universe: Universe.hasUniverse(u) });
+  }
+  // ---- players: a free trial (once per account) and asking senpai for Universe
+  if (p === '/api/universe/trial' && m === 'POST') {
+    if (!sess || !sess.user) return json(res, 403, { error: 'Create an account to try Universe' });
+    const u = sess.user;
+    if (Universe.hasUniverse(u)) return json(res, 400, { error: 'You already have Universe' });
+    if (u.universeTrialUsed) return json(res, 400, { error: 'You have already used your free trial' });
+    u.universe = { on: true, since: Date.now(), until: Date.now() + Universe.TRIAL_DAYS * 864e5, trial: true };
+    u.universeTrialUsed = true;
+    save();
+    return json(res, 200, { user: publicUser(u) });
+  }
+  if (p === '/api/universe/request' && m === 'POST') {
+    if (!sess || !sess.user) return json(res, 403, { error: 'Create an account first' });
+    const b = await readBody(req), u = sess.user;
+    if (b.cancel) delete u.universeRequest;
+    else {
+      if (Universe.hasUniverse(u) && !(u.universe && u.universe.trial)) return json(res, 400, { error: 'You already have Universe' });
+      u.universeRequest = { plan: b.plan === 'year' ? 'year' : 'month', at: Date.now() };
+    }
+    save();
+    return json(res, 200, { user: publicUser(u) });
   }
   if (p === '/api/progress' && m === 'POST') {
     if (!sess.user) return json(res, 403, { error: 'Guests cannot save progress' });
