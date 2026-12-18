@@ -567,15 +567,17 @@ button.cq-card.on { border-color: var(--accent); background: color-mix(in srgb, 
 .cq-vs { font-size: 1.6rem; animation: cq-clash .7s ease-in-out infinite alternate; }
 @keyframes cq-clash { from { transform: rotate(-12deg) scale(.95); } to { transform: rotate(12deg) scale(1.12); } }
 .cq-arena { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 10px 0 6px; perspective: 400px; }
-.cq-drow { display: flex; gap: 10px; min-height: 44px; }
+.cq-drow { display: flex; gap: 10px; min-height: 52px; }
 .cq-marks { display: flex; gap: 10px; height: 18px; }
 .cq-mark { width: 40px; text-align: center; font-weight: 900; font-size: .9rem; opacity: 0; transform: scale(.4); transition: opacity .15s, transform .25s cubic-bezier(.2, 1.6, .4, 1); }
 .cq-mark.show { opacity: 1; transform: scale(1); }
-.cq-die { width: 40px; height: 40px; border-radius: 9px; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); padding: 5px; gap: 1px;
+.cq-die { width: 48px; height: 48px; border-radius: 9px; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); padding: 5px; gap: 1px;
   background: linear-gradient(145deg, color-mix(in srgb, var(--dc) 72%, #fff), var(--dc) 55%, color-mix(in srgb, var(--dc) 70%, #000)); box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .3), 0 4px 10px rgba(0, 0, 0, .4); transition: transform .2s, filter .2s, opacity .2s; }
-.cq-die i { width: 7px; height: 7px; margin: auto; border-radius: 50%; background: #fff; box-shadow: inset 0 1px 1px rgba(0, 0, 0, .35); opacity: 0; }
+.cq-die i { width: 8px; height: 8px; margin: auto; border-radius: 50%; background: #fff; box-shadow: inset 0 1px 1px rgba(0, 0, 0, .35); opacity: 0; }
 .cq-die i.on { opacity: 1; }
 .cq-die.rolling { animation: cq-roll .32s linear infinite; }
+.cq-die.quick { animation-duration: .18s; opacity: .85; }
+@media (max-width: 600px) { .cq-die { width: 40px; height: 40px; padding: 4px; } .cq-die i { width: 7px; height: 7px; } }
 @keyframes cq-roll { 0% { transform: translateY(-10px) rotateX(0) rotateZ(0); } 50% { transform: translateY(2px) rotateX(180deg) rotateZ(90deg); } 100% { transform: translateY(-10px) rotateX(360deg) rotateZ(180deg); } }
 .cq-die.landed { animation: cq-land .3s cubic-bezier(.2, 1.6, .4, 1); }
 @keyframes cq-land { from { transform: scale(1.35) rotate(-14deg); } to { transform: none; } }

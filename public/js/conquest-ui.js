@@ -459,7 +459,9 @@
    *         send: async action -> new state, title, sub, onExit, again, deadline, headButtons }
    */
   function GameView(view, initial, opts) {
-    let s = initial, latest = initial, sel = {}, amount = 1, pendingCards = new Set(), destroyed = false, lastSeq = initial.seq;
+    // the turn clock for online rooms (nothing when there is none: Element.append would print "null")
+    const deadlineEl = () => { const x = opts.deadline && opts.deadline(); return x ? [x] : []; };
+    let s = initial, latest = initial, sel = {}, amount = CW.LS.get('cw_cq_amount') || 1, pendingCards = new Set(), destroyed = false, lastSeq = initial.seq;
     let shownState = initial, busy = false, animating = false, chain = Promise.resolve(), autoSetup = false, panelOpen = window.innerWidth >= 900;
     const labels = opts.labels || [];
     document.body.classList.add('cq-immersive');
@@ -588,7 +590,7 @@
       coachEl.innerHTML = '';
       coachEl.append(h('b', null, c.sym + ' ' + c.name), ' ', say);
       clearTimeout(coachTimer);
-      coachTimer = setTimeout(() => coachEl.classList.add('hidden'), 6000);
+      coachTimer = setTimeout(() => coachEl.classList.add('hidden'), 3200);
       map.setCoachBadge(r.t != null ? r.t : null, r.kind);
       if (r.kind === 'brilliant') CW.sound.play('unlock');
     }
@@ -738,21 +740,31 @@
       await arr.done;
 
       // rolls not shown die by die (not in the log any more, or not worth the wait): a quick barrage
-      const detail = e.rolls.slice(-(mine ? 3 : 1));
+      const detail = e.rolls.slice(-1);
       const shownA = detail.reduce((x, r) => x + lossOf(r).a, 0), shownD = detail.reduce((x, r) => x + lossOf(r).d, 0);
       let hidA = e.aLoss - shownA, hidD = e.dLoss - shownD;
       const first = e.n - detail.length; // rolls before the detailed ones
       if (hidA > 0 || hidD > 0) {
-        status.textContent = `Blitz · ${first} quick round${first === 1 ? '' : 's'}…`;
-        const steps = Math.min(mine ? 8 : 2, hidA + hidD);
+        const steps = Math.min(mine ? 5 : 2, hidA + hidD);
+        let lostA = 0, lostD = 0;
+        const flicker = () => {
+          // keep the arena alive: dice tumble on every quick round
+          diceA.innerHTML = ''; diceD.innerHTML = ''; marks.innerHTML = '';
+          for (let i = 0; i < 3; i++) { const d = die(1 + Math.floor(Math.random() * 6), pc, 'att'); d.classList.add('rolling', 'quick'); diceA.appendChild(d); }
+          for (let i = 0; i < 2; i++) { const d = die(1 + Math.floor(Math.random() * 6), dc, 'def'); d.classList.add('rolling', 'quick'); diceD.appendChild(d); }
+        };
         for (let k = 0; k < steps; k++) {
+          flicker();
+          status.textContent = `Blitz · round ${Math.min(first, Math.round((k + 1) / steps * first))} of ${e.n} · attacker −${lostA} · defender −${lostD}`;
           const left = steps - k, ta = Math.round(hidA / left), td = Math.round(hidD / left) || (hidA ? 0 : hidD);
           const shots = [];
           if (td > 0) shots.push(map.volley(A, D, pc, 2).then(() => { v.armies[D] -= td; hidD -= td; map.setBadge(D, v.armies[D]); setN(); map.floater(D, '−' + td, '#ff7a6e', { dx: 8 }); return map.explode(D, pc); }));
           if (ta > 0) shots.push(map.volley(D, A, dc, 1).then(() => { v.armies[A] -= ta; hidA -= ta; map.setBadge(A, v.armies[A]); setN(); map.floater(A, '−' + ta, '#ff7a6e', { dx: -8 }); return map.explode(A, dc); }));
+          lostA += ta; lostD += td;
           CW.sound.play('capture');
           await Promise.all(shots);
-          await wait(mine ? 90 : 40);
+          status.textContent = `Blitz · round ${Math.min(first, Math.round((k + 1) / steps * first))} of ${e.n} · attacker −${lostA} · defender −${lostD}`;
+          await wait(mine ? 50 : 30);
         }
       }
       // the detailed rolls: dice, then each pair resolved on the map
@@ -776,7 +788,7 @@
             : () => map.volley(D, A, dc, 2).then(() => {
               v.armies[A]--; map.setBadge(A, v.armies[A]); setN();
               map.floater(A, '−1', '#ff7a6e', { dx: -6 - 10 * j });
-              map.shield(D, dc);
+              map.shield(D, dc); map.shake(D, 4);
               CW.sound.play('move');
               return map.explode(A, dc);
             });
@@ -784,6 +796,16 @@
           if (mine) { await hit(); await wait(230 * f); } else pairs.push(wait(j * 130).then(hit));
         }
         await Promise.all(pairs);
+        const lo = lossOf([ra, rd]);
+        if (!lo.d) {
+          // a clean defence deserves its own moment
+          status.className = 'cq-bstatus held'; status.style.color = dc;
+          status.textContent = '🛡 Defended!';
+          map.shake(D, 7); map.floater(D, 'Blocked!', dc, { dy: -18 });
+        } else {
+          status.className = 'cq-bstatus'; status.style.color = '';
+          status.textContent = lo.a ? `Attacker wins ${lo.d} · defender wins ${lo.a}` : `Attacker wins ${lo.d === 1 ? 'the pair' : 'both pairs'}!`;
+        }
         await wait(320 * f);
       }
       if (e.won) {
@@ -902,7 +924,7 @@
       if (animating || busy) { bar.append(who, h('span', { class: 'muted cq-wait' }, animating ? ' …' : ' sending…')); return; }
       if (!myTurn()) {
         const waiting = Q.isBot(s, p) ? 'is thinking…' : opts.mode === 'online' ? 'is playing…' : '';
-        bar.append(who, h('span', { class: 'muted' }, ` ${waiting}`), opts.deadline ? opts.deadline() : null);
+        bar.append(who, h('span', { class: 'muted' }, ` ${waiting}`), ...deadlineEl());
         return;
       }
       if (opts.mode === 'local' && opts.humans() > 1) who.append(h('span', { class: 'muted' }, ' — your turn'));
@@ -910,15 +932,15 @@
       bar.append(who);
       if (s.phase === 'setup' && Q.claiming(s)) {
         bar.append(h('span', { class: 'cq-instr' }, `Claim a grey territory · ${s.setup[p]} armies left to place`),
-          btn(autoSetup ? 'Auto: on' : 'Auto-place', 'btn-sm' + (autoSetup ? ' btn-primary' : ''), toggleAuto), opts.deadline ? opts.deadline() : null);
+          btn(autoSetup ? 'Auto: on' : 'Auto-place', 'btn-sm' + (autoSetup ? ' btn-primary' : ''), toggleAuto), ...deadlineEl());
       } else if (s.phase === 'setup' || s.phase === 'reinforce') {
         bar.append(h('span', { class: 'cq-instr' }, s.phase === 'setup' ? `Place ${s.pool} (${s.setup[p]} left in all)` : s.pool ? `Place ${s.pool} armies` : 'Trade a card set to continue'));
         const seg = h('div', { class: 'seg' });
-        for (const v of [1, 3, 5, 'all']) if (v === 'all' || v <= Math.max(1, s.pool)) seg.appendChild(h('button', { class: amount === v ? 'on' : '', onclick: () => { amount = v; renderBar(); } }, v === 'all' ? 'All' : '+' + v));
+        for (const v of [1, 3, 5, 'all']) if (v === 'all' || v <= Math.max(1, s.pool)) seg.appendChild(h('button', { class: amount === v ? 'on' : '', onclick: () => { amount = v; CW.LS.set('cw_cq_amount', v); renderBar(); } }, v === 'all' ? 'All' : '+' + v));
         bar.append(seg);
         if (s.phase === 'reinforce' && Q.sets(s, p).length) bar.append(btn('Trade cards', 'btn-sm', () => tradeAuto()));
         if (s.phase === 'setup') bar.append(btn(autoSetup ? 'Auto: on' : 'Auto-place', 'btn-sm' + (autoSetup ? ' btn-primary' : ''), toggleAuto));
-        if (opts.deadline) bar.append(opts.deadline());
+        bar.append(...deadlineEl());
       } else if (s.phase === 'attack') {
         if (sel.to != null) {
           const max = Math.min(3, s.armies[sel.from] - 1);
@@ -934,7 +956,7 @@
           bar.append(h('span', { class: 'cq-instr' }, sel.from != null ? `Attack from ${T[sel.from].name}: pick a highlighted enemy` : 'Attack: pick one of your territories (2+ armies)'),
             btn('End attacks', 'btn-sm', () => act({ type: 'endAttack' })));
         }
-        if (opts.deadline) bar.append(opts.deadline());
+        bar.append(...deadlineEl());
       } else if (s.phase === 'occupy') {
         const o = s.occupy;
         let n = o.max;
@@ -1130,7 +1152,7 @@
         h('p', null, h('b', null, 'Setup. '), 'Everyone starts with the same number of armies: 40 with 2 players, 35 with 3, 30 with 4, 25 with 5, 20 with 6. The map starts empty. Take turns claiming one empty territory with one of those armies until every territory has an owner, then take turns placing the rest, up to 3 at a time. (With "Random deal" the territories are dealt out instead, one army each, and you place the rest.)'),
         h('p', null, h('b', null, '1. Reinforce. '), 'Get armies equal to your territories ÷ 3 (at least 3), plus a bonus for every whole continent you hold. Trade 3 cards (three of a kind, one of each, or any with a wild) for 4, 6, 8, 10, 12, 15, then 5 more each time; +2 extra on a traded territory you own. Holding 5+ cards, you must trade.'),
         h('p', null, h('b', null, '2. Attack. '), 'From a territory with 2+ armies, attack a bordering enemy. You roll up to 3 dice (one fewer than your armies there), the defender up to 2. Highest dice are compared in pairs; ties go to the defender. Win the territory and move in at least as many armies as dice you rolled. Dashed lines are sea routes.'),
-        h('p', null, h('b', null, '3. Fortify. '), 'Once per turn, move armies between two of your territories that are connected through your own land.'),
+        h('p', null, h('b', null, '3. Fortify. '), 'Once per turn, move armies between two of your territories that are linked by a chain of your own territories (sea routes count). Leave at least 1 behind.'),
         h('p', null, 'Conquer at least one territory in a turn to earn a card. Knock a player out and you take their cards.'),
         h('p', { class: 'muted small' }, 'Drag to pan, pinch or scroll to zoom. Your choices are rated like chess moves — Brilliant to Blunder — by comparing them with the strongest option the computer finds.')),
       actions: [{ label: 'Got it', cls: 'btn-primary' }],
