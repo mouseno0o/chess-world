@@ -182,6 +182,8 @@
     grid.appendChild(h('div', { class: 'card' }, h('h2', null, '🤖 Computer'), h('p', { class: 'muted' }, 'Eight bots from total beginner to master strength. Works offline.'),
       h('div', { class: 'row', style: { fontSize: '1.8rem', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' } }, ChessAI.BOTS.map(b => h('span', { title: b.name }, b.avatar))),
       btn('Choose a bot', 'btn-primary btn-lg btn-block', () => CW.go('#/bots'))));
+    grid.appendChild(h('div', { class: 'card' }, h('h2', null, '🌍 World Conquest'), h('p', { class: 'muted' }, 'A strategy game of armies and dice on a world map. Play bots, pass & play, or online with up to 6 players.'),
+      btn('Play World Conquest', 'btn-lg btn-block', () => CW.go('#/conquest'))));
 
     const onOnline = () => renderOnline();
     document.addEventListener('cw:online', onOnline);

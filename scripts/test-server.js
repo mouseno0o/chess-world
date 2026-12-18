@@ -128,6 +128,38 @@ function stream(token) {
   await api(`/api/game/${acc.game.id}/resign`, {}, ga.token);
   const rs = (await api('/api/game/' + acc.game.id, null, ga.token)).game; ok(rs.result === '0-1' && rs.reason === 'resignation', 'resignation');
 
+  // World Conquest rooms
+  {
+    const C = require('../public/js/conquest.js');
+    const qa = await api('/api/guest', {}), qb = await api('/api/guest', {});
+    const made = await api('/api/conquest/create', { max: 3, bots: 'easy' }, qa.token);
+    ok(/^[A-Z0-9]{5}$/.test(made.code || ''), 'conquest room created');
+    const open = await api('/api/conquest/open', null, qb.token);
+    ok(open.rooms && open.rooms.some(r => r.code === made.code), 'room is listed as open');
+    const j = await api('/api/conquest/join', { code: made.code }, qb.token);
+    ok(j.room && j.room.me === 1 && j.room.seats.length === 2, 'second player joins');
+    ok((await api('/api/conquest/start', { code: made.code }, qb.token)).status === 403, 'only the host can start');
+    const st = await api('/api/conquest/start', { code: made.code }, qa.token);
+    ok(st.room.status === 'playing' && st.state.players.length === 3 && st.state.players[2].bot === 'easy', 'game starts with a bot in the empty seat');
+    ok(st.state.players[1].cards.every(c => c === null), 'other hands are hidden');
+    const tok = [qa.token, qb.token];
+    let state = st.state, acts = 0, bad = null;
+    for (let i = 0; i < 300 && acts < 80 && state.phase !== 'over'; i++) {
+      const me = state.turn;
+      if (me > 1) { state = (await api(`/api/conquest/room/${made.code}`, null, qa.token)).state || state; continue; }
+      if (bad == null) bad = await api('/api/conquest/act', { code: made.code, action: { type: 'place', t: state.owner.findIndex(o => o !== me), n: 1 } }, tok[me]);
+      const r = await api('/api/conquest/act', { code: made.code, action: C.botAction(state) }, tok[me]);
+      if (r.status !== 200) { ok(false, 'legal action accepted: ' + r.error); break; }
+      state = r.state; acts++;
+    }
+    ok(bad && bad.status === 400, 'illegal action refused');
+    ok(acts >= 20 && state.armies.every(x => x >= 1), `players take turns online (${acts} actions, round ${state.round})`);
+    const left = await api('/api/conquest/leave', { code: made.code }, qb.token);
+    ok(left.state === null || left.room.status !== 'waiting', 'leaving a running game works');
+    const after = await api(`/api/conquest/room/${made.code}`, null, qa.token);
+    ok(after.state && after.state.players[1].left, 'a bot takes over for a player who left');
+  }
+
   // player-hosted match: the server only relays the connection offer and answer
   const room = await api('/api/room', { tc: '5+0', color: 'black' }, ga.token); ok(!!room.code, 'hosted match room created');
   const rv = await api('/api/room/' + room.code, null, gb.token); ok(rv.host === ga.guest.name && rv.tc === '5+0' && !rv.mine && !rv.taken, 'guest sees hosted match');

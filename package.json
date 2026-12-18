@@ -7,7 +7,7 @@
   "license": "MIT",
   "scripts": {
     "start": "node server.js",
-    "test": "node scripts/test-engine.js && node scripts/validate-lessons.js && node scripts/test-server.js && node scripts/test-server.js --netlify",
+    "test": "node scripts/test-engine.js && node scripts/test-conquest.js && node scripts/validate-lessons.js && node scripts/test-server.js && node scripts/test-server.js --netlify",
     "puzzles": "node scripts/gen-puzzles.js 420",
     "start:netlify-local": "node scripts/netlify-local.mjs",
     "test:netlify": "node scripts/test-server.js --netlify"

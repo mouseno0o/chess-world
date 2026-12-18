@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Chess } = require('./public/js/chess.js');
+const Conquest = require('./public/js/conquest.js');
 
 const PORT = +process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -715,8 +716,55 @@ async function api(req, res, url) {
       return json(res, 200, { ok: true });
     }
   }
+  if (p.startsWith('/api/conquest/')) return conquestApi(req, res, url, sess);
   return json(res, 404, { error: 'Unknown endpoint' });
 }
+
+// ---------------------------------------------------------------- World Conquest rooms (in memory)
+const cqRooms = new Map();
+const cqRng = () => crypto.randomInt(0, 0x7fffffff) / 0x7fffffff;
+function cqCode() {
+  for (;;) {
+    const c = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(0, 32)]).join('');
+    if (!cqRooms.has(c)) return c;
+  }
+}
+async function conquestApi(req, res, url, sess) {
+  const p = url.pathname, R = Conquest.Room, who = { id: sess.id, name: sess.name };
+  const room = code => { const r = cqRooms.get(String(code || '').toUpperCase()); if (!r || r.status === 'closed') throw Object.assign(new Error('No such room'), { status: 404 }); return r; };
+  try {
+    if (p === '/api/conquest/open') {
+      const rooms = [...cqRooms.values()].filter(r => r.status === 'waiting' && r.seats.length < r.max && Date.now() - r.at < 3600e3)
+        .slice(-20).reverse().map(r => ({ code: r.code, host: r.seats[0].name, seats: r.seats.length, max: r.max }));
+      return json(res, 200, { rooms });
+    }
+    const m = p.match(/^\/api\/conquest\/room\/([A-Za-z0-9]{4,8})$/);
+    if (m && req.method === 'GET') {
+      const r = room(m[1]);
+      R.tick(r, cqRng);
+      return json(res, 200, R.view(r, who, url.searchParams.get('seq')));
+    }
+    if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
+    const b = await readBody(req);
+    if (p === '/api/conquest/create') {
+      if (limited(req, 'conquest', 30, 3600e3)) return json(res, 429, { error: 'Too many rooms, try again later' });
+      const r = R.create(cqCode(), who, b);
+      cqRooms.set(r.code, r);
+      return json(res, 200, { code: r.code });
+    }
+    const r = room(b.code);
+    if (p === '/api/conquest/join') R.join(r, who);
+    else if (p === '/api/conquest/start') R.start(r, who, cqRng);
+    else if (p === '/api/conquest/leave') R.leave(r, who, cqRng);
+    else if (p === '/api/conquest/act') R.act(r, who, b.action, cqRng);
+    else return json(res, 404, { error: 'Not found' });
+    return json(res, 200, R.view(r, who));
+  } catch (e) {
+    if (e.status) return json(res, e.status, { error: e.message });
+    throw e;
+  }
+}
+setInterval(() => { for (const [c, r] of cqRooms) if (Date.now() - r.at > 2 * 3600e3 || r.status === 'closed') cqRooms.delete(c); }, 600e3).unref();
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');

@@ -13,6 +13,7 @@
  */
 import crypto from 'node:crypto';
 import chessPkg from '../../public/js/chess.js';
+import Conquest from '../../public/js/conquest.js';
 
 const { Chess } = chessPkg;
 const START_RATING = 100;
@@ -208,7 +209,7 @@ export function createApi(store, options = {}) {
       if (!(mm < m - 3)) continue;
       for (const key of await store.list(`seen/${mm}/`)) { if (budget-- <= 0) return; await store.del(key); }
     }
-    for (const [prefix, ttl] of [['challenges/', 3600e3], ['rooms/', 3600e3], ['hosted/', 7 * 864e5]]) {
+    for (const [prefix, ttl] of [['challenges/', 3600e3], ['rooms/', 3600e3], ['hosted/', 7 * 864e5], ['conquest/', 2 * 3600e3]]) {
       for (const key of await store.list(prefix)) {
         if (budget-- <= 0) return;
         const c = await read(key);
@@ -788,7 +789,55 @@ export function createApi(store, options = {}) {
       if (action === 'rematch' && spawned) return respond(200, { gameId: spawned });
       return respond(200, { ok: true });
     }
+    if (p.startsWith('/api/conquest/')) return conquestRoute(req, url, sess, p, m, ip);
     throw new HttpError(404, 'Unknown endpoint');
+  }
+
+  // ---- World Conquest rooms: one blob per room (conquest/<CODE>), rules and bots in public/js/conquest.js
+  const cqRng = () => crypto.randomInt(0, 0x7fffffff) / 0x7fffffff;
+  async function conquestRoute(req, url, sess, p, m, ip) {
+    const R = Conquest.Room, who = { id: sess.id, name: sess.name };
+    const wrap = fn => { try { return fn(); } catch (e) { if (e.status) throw new HttpError(e.status, e.message); throw e; } };
+    const mutate = async (code, fn) => {
+      const key = 'conquest/' + String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      let missing = false;
+      const r = await update(key, cur => {
+        if (!cur || cur.status === 'closed') { missing = true; return undefined; }
+        return wrap(() => fn(cur)) === false ? undefined : cur;
+      });
+      if (missing || !r) throw new HttpError(404, 'No such room');
+      return r;
+    };
+    if (p === '/api/conquest/open') {
+      const keys = (await store.list('conquest/')).slice(-30);
+      const rooms = (await Promise.all(keys.map(read))).filter(r => r && r.status === 'waiting' && r.seats.length < r.max && Date.now() - r.at < 3600e3)
+        .sort((a, b) => b.at - a.at).slice(0, 20).map(r => ({ code: r.code, host: r.seats[0].name, seats: r.seats.length, max: r.max }));
+      return respond(200, { rooms });
+    }
+    const rm = p.match(/^\/api\/conquest\/room\/([A-Za-z0-9]{4,8})$/);
+    if (rm && m === 'GET') {
+      const key = 'conquest/' + rm[1].toUpperCase();
+      let r = await read(key);
+      if (!r || r.status === 'closed') throw new HttpError(404, 'No such room');
+      if (r.status === 'playing' && r.deadline && Date.now() > r.deadline) r = await mutate(rm[1], cur => R.tick(cur, cqRng));
+      return respond(200, R.view(r, who, url.searchParams.get('seq')));
+    }
+    if (m !== 'POST') throw new HttpError(404, 'Not found');
+    const b = await body(req);
+    if (p === '/api/conquest/create') {
+      if (await limited(ip, 'conquest', 30)) throw new HttpError(429, 'Too many rooms, try again later');
+      for (let i = 0; i < 20; i++) {
+        const code = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(0, 32)]).join('');
+        const r = R.create(code, who, b);
+        if (await store.set('conquest/' + code, r, { onlyIfNew: true })) return respond(200, { code });
+      }
+      throw new HttpError(503, 'Could not create a room, please try again');
+    }
+    const ops = { '/api/conquest/join': r => R.join(r, who), '/api/conquest/start': r => R.start(r, who, cqRng),
+      '/api/conquest/leave': r => R.leave(r, who, cqRng), '/api/conquest/act': r => R.act(r, who, b.action, cqRng) };
+    if (!ops[p]) throw new HttpError(404, 'Not found');
+    const r = await mutate(b.code, ops[p]);
+    return respond(200, R.view(r, who));
   }
 
   return async function handle(req, ctx = {}) {
