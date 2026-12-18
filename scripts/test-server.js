@@ -56,14 +56,16 @@ function stream(token) {
   const page = await fetch(base + '/'); ok(page.status === 200 && (await page.text()).includes('Chess World'), 'serves index.html');
   const trav = await fetch(base + '/../server.js'); ok(trav.status !== 200 || !(await trav.text()).includes('createServer'), 'no path traversal');
 
-  const a = await api('/api/register', { username: 'Alice', password: 'secret1', progress: { ratings: { bots: 950, puzzles: 1000 }, peaks: { bots: 1010 }, games: { bots: { w: 3, l: 1, d: 0 } } } });
+  const a = await api('/api/register', { username: 'Alice', password: 'secret1', progress: { ratingEpoch: 2, ratings: { bots: 950, puzzles: 1000 }, peaks: { bots: 1010 }, games: { bots: { w: 3, l: 1, d: 0 } } } });
   ok(a.token && a.user.ratings.bots === 950 && a.user.peaks.bots === 1010, 'register with guest progress');
   const dup = await api('/api/register', { username: 'alice', password: 'secret1' }); ok(dup.status === 409, 'duplicate username rejected');
   const bad = await api('/api/login', { username: 'Alice', password: 'nope' }); ok(bad.status === 401, 'wrong password rejected');
   const a2 = await api('/api/login', { username: 'ALICE', password: 'secret1' }); ok(!!a2.token, 'login case-insensitive');
   const b = await api('/api/register', { username: 'Bob', password: 'secret2' }); ok(!!b.token, 'register Bob');
   ok(b.user.ratings.online === 100 && b.user.ratings.puzzles === 100, 'new players start at 100');
-  const prog = await api('/api/progress', { ratings: { puzzles: 1234 }, puzzlesSolved: 7, progress: { lessons: { 'basics/rook': 1 } } }, a.token);
+  const stale = await api('/api/progress', { ratings: { puzzles: 2222 }, history: { puzzles: [2222] } }, a.token);
+  ok(stale.user.ratings.puzzles === 1000 && stale.user.ratingEpoch === 2, 'progress from a client before the reset is ignored');
+  const prog = await api('/api/progress', { ratingEpoch: 2, ratings: { puzzles: 1234 }, puzzlesSolved: 7, progress: { lessons: { 'basics/rook': 1 } } }, a.token);
   ok(prog.user.ratings.puzzles === 1234 && prog.user.progress.lessons['basics/rook'], 'progress sync');
   const lbp = await api('/api/leaderboard?type=puzzles'); ok(lbp.entries[0].username === 'Alice', 'puzzle leaderboard');
 

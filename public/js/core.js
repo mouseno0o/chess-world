@@ -148,10 +148,11 @@
 
   // ------------------------------------------------------------ profile store
   const START = 100;
+  const RATING_EPOCH = 2; // must match the servers: a new number resets ratings, peaks, puzzles solved and skins
   const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true };
   function defaultProfile(username) {
     return {
-      v: 1, username: username || null,
+      v: 1, username: username || null, ratingEpoch: RATING_EPOCH,
       ratings: { bots: START, puzzles: START, online: START },
       peaks: { bots: START, puzzles: START, online: START },
       games: { bots: { w: 0, l: 0, d: 0 }, online: { w: 0, l: 0, d: 0 } },
@@ -162,6 +163,7 @@
     };
   }
   function normalize(p) {
+    const stale = !p || p.ratingEpoch !== RATING_EPOCH;
     const d = defaultProfile(p && p.username);
     p = Object.assign(d, p || {});
     p.ratings = Object.assign({}, d.ratings, p.ratings);
@@ -172,6 +174,12 @@
     p.progress.settings = Object.assign({}, DEFAULT_SETTINGS, p.progress.settings || {});
     for (const k of ['lessons', 'solved', 'drills', 'botWins']) if (!p.progress[k] || typeof p.progress[k] !== 'object') p.progress[k] = {};
     if (!Array.isArray(p.recent)) p.recent = [];
+    if (stale) {
+      // (d is p itself after the merge above, so build the fresh values here)
+      p.ratings = { bots: START, puzzles: START, online: START }; p.history = { bots: [START], puzzles: [START], online: [] };
+      p.peaks = { bots: 0, puzzles: 0, online: 0 }; p.puzzlesSolved = 0; p.progress.settings.skin = 'classic';
+      p.ratingEpoch = RATING_EPOCH;
+    }
     return p;
   }
   const LS = {
@@ -255,7 +263,7 @@
   // ------------------------------------------------------------ progress sync
   function serverToProfile(u, prev) {
     const p = normalize({
-      username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history,
+      username: u.username, ratings: u.ratings, peaks: u.peaks, games: u.games, history: u.history, ratingEpoch: u.ratingEpoch,
       puzzlesSolved: u.puzzlesSolved, recent: u.recent, progress: Object.assign({}, prev ? prev.progress : {}, u.progress || {}),
     });
     if (!p.history.bots.length) p.history.bots = [p.ratings.bots];
@@ -266,7 +274,7 @@
     return {
       ratings: { bots: p.ratings.bots, puzzles: p.ratings.puzzles }, peaks: p.peaks, games: { bots: p.games.bots },
       history: { bots: p.history.bots, puzzles: p.history.puzzles }, puzzlesSolved: p.puzzlesSolved,
-      progress: p.progress, recentBots: p.recent.filter(r => r.kind === 'bots'),
+      progress: p.progress, recentBots: p.recent.filter(r => r.kind === 'bots'), ratingEpoch: p.ratingEpoch,
     };
   }
   CW.sync = {
@@ -441,7 +449,9 @@
     const view = CW.$('#view');
     view.innerHTML = '';
     view.className = 'view-' + name;
-    const fn = CW.routes[name] || CW.routes.home;
+    const alias = { classes: 'learn', lessons: 'learn', puzzle: 'puzzles', friend: 'friends', skin: 'skins', settings: 'profile' }[name];
+    if (alias || !CW.routes[name] && name !== 'home') { location.replace('#/' + (alias || '')); return; }
+    const fn = CW.routes[name];
     const navName = { bot: 'play', bots: 'play', game: 'play', local: 'play', online: 'play', join: 'play', puzzles: 'train', rush: 'train', coords: 'train', drills: 'train', drill: 'train', analysis: 'train', lesson: 'learn', course: 'learn' }[name] || name;
     CW.$$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === navName));
     try { cleanup = fn(view, parts.slice(1), query) || null; }

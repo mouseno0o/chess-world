@@ -36,9 +36,22 @@ class HttpError extends Error { constructor(code, msg, extra) { super(msg); this
 function hashPassword(password, salt) {
   return new Promise((res, rej) => crypto.scrypt(password, salt, 64, (e, k) => (e ? rej(e) : res(k))));
 }
+// Bump RATING_EPOCH to reset every player: ratings to START_RATING, peaks and puzzles solved to 0
+// (which relocks every skin), equipped skin back to classic.
+const RATING_EPOCH = 2;
+function resetRatings(u) {
+  if (!u || u.ratingEpoch === RATING_EPOCH) return false;
+  u.ratings = { online: START_RATING, bots: START_RATING, puzzles: START_RATING };
+  u.history = { online: [], bots: [], puzzles: [] };
+  u.peaks = { online: 0, bots: 0, puzzles: 0 };
+  u.puzzlesSolved = 0;
+  if (u.progress && u.progress.settings) u.progress.settings.skin = 'classic';
+  u.ratingEpoch = RATING_EPOCH;
+  return true;
+}
 function newUserRecord(username, salt, hash) {
   return {
-    username, key: username.toLowerCase(), salt, hash,
+    username, key: username.toLowerCase(), salt, hash, ratingEpoch: RATING_EPOCH,
     created: Date.now(),
     ratings: { online: START_RATING, bots: START_RATING, puzzles: START_RATING },
     peaks: { online: START_RATING, bots: START_RATING, puzzles: START_RATING },
@@ -50,16 +63,18 @@ function newUserRecord(username, salt, hash) {
   };
 }
 function publicUser(u) {
-  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress };
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch };
 }
 function profileCard(u) {
   return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10) };
 }
 function lbEntry(u) {
-  return { username: u.username, ratings: u.ratings, peaks: u.peaks, games: { online: totalGames(u.games.online), bots: totalGames(u.games.bots) }, puzzlesSolved: u.puzzlesSolved };
+  return { username: u.username, ratings: u.ratings, peaks: u.peaks, games: { online: totalGames(u.games.online), bots: totalGames(u.games.bots) }, puzzlesSolved: u.puzzlesSolved, ratingEpoch: u.ratingEpoch };
 }
 
 function mergeProgress(u, body) {
+  // a client that has not seen the latest reset (an old cached tab) would undo it: ignore its push
+  if (body.ratingEpoch !== RATING_EPOCH) return;
   const r = body.ratings || {}, pk = body.peaks || {}, gm = body.games || {}, h = body.history || {};
   for (const k of ['bots', 'puzzles']) {
     if (r[k] != null) u.ratings[k] = num(r[k], 100, 3500, u.ratings[k]);
@@ -178,7 +193,11 @@ export function createApi(store, options = {}) {
     const s = await read('sessions/' + t);
     if (s) {
       if (Date.now() - s.created > SESSION_DAYS * 864e5) { await store.del('sessions/' + t); return null; }
-      const user = await read('users/' + s.user);
+      let user = await read('users/' + s.user);
+      if (resetRatings(user)) {
+        user = await update('users/' + s.user, u => (resetRatings(u) ? u : undefined));
+        if (user) await updateLeaderboard(user);
+      }
       if (user) return { token: t, user, id: 'u-' + s.user, name: user.username };
     }
     const g = await read('guests/' + t);
@@ -472,7 +491,7 @@ export function createApi(store, options = {}) {
       const q = url.searchParams.get('type');
       const type = ['online', 'bots', 'puzzles'].includes(q) ? q : 'online';
       const lb = (await read('leaderboard')) || { entries: {} };
-      const entries = Object.values(lb.entries).filter(u => (type === 'puzzles' ? u.puzzlesSolved > 0 : u.games[type] > 0))
+      const entries = Object.values(lb.entries).filter(u => u.ratingEpoch === RATING_EPOCH && (type === 'puzzles' ? u.puzzlesSolved > 0 : u.games[type] > 0))
         .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
         .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : u.games[type] }));
       return respond(200, { type, entries });
@@ -489,6 +508,7 @@ export function createApi(store, options = {}) {
     if (p.startsWith('/api/user/')) {
       const key = decodeURIComponent(p.slice(10)).toLowerCase();
       const u = USERNAME_RE.test(key) ? await read('users/' + key) : null;
+      resetRatings(u); // display only; saved on the player's next visit
       return u ? respond(200, { user: profileCard(u) }) : respond(404, { error: 'No such player' });
     }
     if (p === '/api/stream') return respond(404, { error: 'This server uses /api/poll for live updates' });

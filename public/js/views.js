@@ -180,7 +180,7 @@
 
     // BOTS card
     grid.appendChild(h('div', { class: 'card' }, h('h2', null, '🤖 Computer'), h('p', { class: 'muted' }, 'Eight bots from total beginner to master strength. Works offline.'),
-      h('div', { class: 'row', style: { fontSize: '1.8rem', gap: '6px', marginBottom: '12px' } }, ChessAI.BOTS.map(b => h('span', { title: b.name }, b.avatar))),
+      h('div', { class: 'row', style: { fontSize: '1.8rem', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' } }, ChessAI.BOTS.map(b => h('span', { title: b.name }, b.avatar))),
       btn('Choose a bot', 'btn-primary btn-lg btn-block', () => CW.go('#/bots'))));
 
     const onOnline = () => renderOnline();

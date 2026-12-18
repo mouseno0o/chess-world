@@ -1,5 +1,5 @@
 /* Chess World service worker — caches the app so it works offline. */
-const VERSION = 'cw-v7';
+const VERSION = 'cw-v8';
 const ASSETS = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/style.css',
   'js/chess.js', 'js/ai.js', 'js/ai-worker.js', 'js/pieces.js', 'js/board.js', 'js/lessons.js', 'js/puzzles.js',

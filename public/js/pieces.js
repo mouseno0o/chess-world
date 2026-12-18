@@ -58,20 +58,29 @@
     { id: 'ocean', name: 'Ocean', unlock: 1000, light: ['#f0fbff', '#9fd7f2', '#0b4f6c', '#0b4f6c'], dark: ['#2f86c4', '#0b2d52', '#04162a', '#bfe7ff'], desc: 'Deep blue tides.' },
     { id: 'marble', name: 'Marble', unlock: 1100, light: ['#ffffff', '#cfd5dc', '#4d535b', '#8a929c'], dark: ['#6a6f78', '#1b1d22', '#050607', '#c8ced6'], veins: true, desc: 'Polished stone with fine veins.' },
     { id: 'emerald', name: 'Emerald', unlock: 1200, light: ['#f0fff6', '#a8e6c1', '#11573a', '#11573a'], dark: ['#27a067', '#083a23', '#021a0e', '#b8f5d3'], desc: 'Cut from precious green gems.' },
+    { id: 'candy', name: 'Candy Cane', unlock: 1300, light: ['#ffffff', '#ffe3e3', '#b3122e', '#b3122e'], dark: ['#c8102e', '#5c0614', '#2a0209', '#ffd6dc'], stripes: true, desc: 'Peppermint swirls.' },
     { id: 'neon', name: 'Neon', unlock: 1400, light: ['#10232c', '#0a141a', '#3ef7ff', '#3ef7ff'], dark: ['#2a0b26', '#14040f', '#ff4fd8', '#ff4fd8'], glow: ['#3ef7ff', '#ff4fd8'], width: 3.4, desc: 'Glowing synthwave lights.' },
+    { id: 'midnight', name: 'Midnight', unlock: 1500, light: ['#e9eeff', '#8193d6', '#0b1440', '#1c2a5c'], dark: ['#1a2350', '#050817', '#8fa6ff', '#c9d4ff'], stars: true, shine: true, width: 3, desc: 'A starry night sky.' },
     { id: 'royal', name: 'Royal', unlock: 1600, light: ['#fffdf5', '#ece0c2', '#a67c1a', '#a67c1a'], dark: ['#6b35a0', '#25093f', '#e0b84a', '#e0b84a'], desc: 'Ivory and amethyst trimmed in gold.' },
+    { id: 'lava', name: 'Lava', unlock: 1700, light: ['#fff0c9', '#ffb04a', '#8a2300', '#8a2300'], dark: ['#2b0d05', '#0d0302', '#ff5a1f', '#ff8a3d'], glow: ['#ffb04a', '#ff3d00'], veins: true, desc: 'Molten rock with glowing cracks.' },
     { id: 'gold', name: 'Gold & Onyx', unlock: 1800, light: ['#fff6c2', '#d4a017', '#6b4e00', '#7c5a00'], dark: ['#3b3b3b', '#050505', '#d4af37', '#d4af37'], shine: true, desc: 'For true champions.' },
+    { id: 'jade', name: 'Jade', unlock: 1900, light: ['#f2fff8', '#7cc9a3', '#0b4a30', '#1f6b4a'], dark: ['#1f7a52', '#06281a', '#c6f0d9', '#c6f0d9'], veins: true, shine: true, width: 3, desc: 'Carved from imperial jade.' },
     { id: 'ice', name: 'Glacier', unlock: 2000, light: ['#ffffff', '#c4ecff', '#5aa9d6', '#5aa9d6'], dark: ['#4a77a8', '#122640', '#a9dcff', '#d7f0ff'], glow: ['#bfe9ff', '#6fb7e0'], shine: true, desc: 'Frozen crystal from the far north.' },
+    { id: 'aurora', name: 'Aurora', unlock: 2100, light: ['#f0fffb', '#7fe0c8', '#0b4f4a', '#5a2fd6'], dark: ['#123a4a', '#040f17', '#7dffcf', '#c39bff'], glow: ['#2f8f86', '#7dffcf'], dots: true, width: 3, desc: 'Northern lights over a frozen sea.' },
     { id: 'galaxy', name: 'Galaxy', unlock: 2200, light: ['#f4ecff', '#a68bff', '#3b1f8c', '#3b1f8c'], dark: ['#3b1a78', '#070114', '#c9b6ff', '#c9b6ff'], stars: true, glow: ['#b9a3ff', '#7b55ff'], desc: 'Forged among the stars.' },
     { id: 'inferno', name: 'Inferno', unlock: 2400, light: ['#fff6cf', '#ff9f30', '#a63100', '#a63100'], dark: ['#a10f00', '#1f0000', '#ff7a1a', '#ffb066'], glow: ['#ffb347', '#ff4d00'], desc: 'Burning with fighting spirit.' },
     { id: 'prism', name: 'Prism', unlock: 2600, light: ['#ffffff', '#e8e8ff', '#6a5acd', '#ff5fa2'], dark: ['#2d2d6e', '#0b0b24', '#7df9ff', '#ffe066'], rainbow: true, shine: true, glow: ['#ffffff', '#7df9ff'], desc: 'The legendary skin of grandmasters.' },
+    { id: 'void', name: 'Void', unlock: 2800, light: ['#ffffff', '#b9b0ff', '#000000', '#5a3cff'], dark: ['#000000', '#000000', '#a48bff', '#a48bff'], glow: ['#ffffff', '#7a5cff'], stars: true, width: 3, desc: 'Beyond grandmaster. Pure darkness and light.' },
     // Puzzle skins: unlock by total puzzles solved (`puzzles`) instead of rating.
+    { id: 'scholar', name: 'Scholar', unlock: 0, puzzles: 5, light: ['#fffdf6', '#efe2c4', '#5a4426', '#5a4426'], dark: ['#7a2e2e', '#2e0d0d', '#f2d9a8', '#f2d9a8'], flat: true, dots: true, desc: 'Ink, parchment and a red leather cover.' },
     { id: 'jigsaw', name: 'Jigsaw', unlock: 0, puzzles: 10, light: ['#fffbe6', '#ffd95a', '#8a6100', '#8a6100'], dark: ['#3f7fd8', '#123a75', '#06193a', '#ffe48a'], flat: true, desc: 'Every piece fits.' },
     { id: 'tactician', name: 'Tactician', unlock: 0, puzzles: 25, light: ['#f7f9fb', '#b9c3cf', '#2f3b49', '#2f3b49'], dark: ['#5a6878', '#1a222c', '#06090d', '#dce5ef'], shine: true, desc: 'Steel nerves, sharp eyes.' },
     { id: 'riddle', name: 'Riddler', unlock: 0, puzzles: 50, light: ['#f6f0ff', '#c8b0f5', '#4b2a8c', '#4b2a8c'], dark: ['#3a1f6e', '#0f0624', '#c4f57a', '#c4f57a'], stars: true, desc: 'Answers hidden in the stars.' },
+    { id: 'detective', name: 'Detective', unlock: 0, puzzles: 75, light: ['#f4efe6', '#b8a37e', '#1f170e', '#3b2f22'], dark: ['#4a3b2a', '#16100a', '#d9c39a', '#d9c39a'], stripes: true, width: 3, desc: 'Tweed coat, magnifying glass, one more clue.' },
     { id: 'enigma', name: 'Enigma', unlock: 0, puzzles: 100, light: ['#0e1a14', '#06100b', '#39ff88', '#39ff88'], dark: ['#1b0f22', '#08040c', '#ff3df2', '#ff3df2'], glow: ['#39ff88', '#ff3df2'], width: 3.2, desc: 'Code-breaker green and cipher pink.' },
     { id: 'sphinx', name: 'Sphinx', unlock: 0, puzzles: 250, light: ['#fff8e6', '#e8c98a', '#7a5a1c', '#2c8a8a'], dark: ['#2c6e6e', '#0d2a2a', '#e8c98a', '#e8c98a'], shine: true, veins: true, desc: 'Sandstone and lapis from an ancient riddle.' },
     { id: 'oracle', name: 'Oracle', unlock: 0, puzzles: 500, light: ['#ffffff', '#fff1c4', '#c28b00', '#ff6fb1'], dark: ['#1d1450', '#05021a', '#ffd76a', '#9ff4ff'], rainbow: true, stars: true, glow: ['#fff3b0', '#ffd76a'], desc: 'Sees every combination. 500 puzzles solved.' },
+    { id: 'mastermind', name: 'Mastermind', unlock: 0, puzzles: 1000, light: ['#ffffff', '#ffd86b', '#6b4b00', '#008a7e'], dark: ['#0b1f2e', '#000000', '#ffd24a', '#00e5d4'], glow: ['#ffe9a8', '#00e5d4'], shine: true, stars: true, width: 3, desc: 'A thousand puzzles. Nothing surprises you now.' },
   ];
 
   function svgFor(skin, color, type) {
@@ -103,6 +112,15 @@
       const pts = [[30, 60], [58, 30], [44, 70], [66, 55], [40, 40], [52, 84], [62, 72], [36, 22], [50, 52], [70, 80], [28, 82], [56, 14]];
       for (const [x, y] of pts) dots += `<circle cx="${x}" cy="${y}" r="${(x * y) % 3 === 0 ? 1.3 : 0.8}"/>`;
       overlay += `<g clip-path="url(#c${id})" fill="#fff" opacity="${color === 'w' ? 0.75 : 0.9}">${dots}</g>`;
+    }
+    if (skin.stripes) {
+      overlay += `<g clip-path="url(#c${id})" stroke="${s[3]}" stroke-width="5" opacity=".38">` +
+        [-60, -40, -20, 0, 20, 40, 60, 80, 100].map(x => `<path d="M${x} 100 L${x + 100} 0"/>`).join('') + '</g>';
+    }
+    if (skin.dots) {
+      let dots = '';
+      for (let y = 10; y < 100; y += 12) for (let x = 8 + (y % 24 ? 6 : 0); x < 100; x += 12) dots += `<circle cx="${x}" cy="${y}" r="2.1"/>`;
+      overlay += `<g clip-path="url(#c${id})" fill="${s[3]}" opacity=".35">${dots}</g>`;
     }
     if (skin.shine) {
       overlay += `<g clip-path="url(#c${id})"><path d="M0 0 H38 L18 100 H0 Z" fill="#fff" opacity=".22"/></g>`;

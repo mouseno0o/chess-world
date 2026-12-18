@@ -36,13 +36,13 @@
 
   // ------------------------------------------------------------ move coach: rates your moves from brilliant to blunder
   const COACH = {
-    brilliant: { sym: '!!', name: 'Brilliant', say: 'A brilliant sacrifice!' },
-    best: { sym: '★', name: 'Best move', say: 'That was the best move.' },
-    excellent: { sym: '!', name: 'Excellent', say: 'Excellent move.' },
-    good: { sym: '✓', name: 'Good', say: 'A solid move.' },
-    inaccuracy: { sym: '?!', name: 'Inaccuracy', say: 'Slightly better was {best}.' },
-    mistake: { sym: '?', name: 'Mistake', say: 'Better was {best}.' },
-    blunder: { sym: '??', name: 'Blunder', say: 'Ouch! {best} was much better.' },
+    brilliant: { sym: '!!', name: 'Brilliant', plural: 'Brilliant', say: 'A brilliant sacrifice!' },
+    best: { sym: '★', name: 'Best move', plural: 'Best moves', say: 'That was the best move.' },
+    excellent: { sym: '!', name: 'Excellent', plural: 'Excellent', say: 'Excellent move.' },
+    good: { sym: '✓', name: 'Good', plural: 'Good', say: 'A solid move.' },
+    inaccuracy: { sym: '?!', name: 'Inaccuracy', plural: 'Inaccuracies', say: 'Slightly better was {best}.' },
+    mistake: { sym: '?', name: 'Mistake', plural: 'Mistakes', say: 'Better was {best}.' },
+    blunder: { sym: '??', name: 'Blunder', plural: 'Blunders', say: 'Ouch! {best} was much better.' },
   };
   CW.classifyMove = ChessAI.classifyMove;
   CW.COACH = COACH;
@@ -187,29 +187,30 @@
         try { bestSan = new Chess(fenBefore).move(best.move).san; } catch (e) { /* keep uci */ }
         const drop = Math.max(0, ChessAI.winPct(best.score) - ChessAI.winPct(after));
         this.labels[ply] = { kind, color: mv.color, drop, sq: mv.to, text: `${mv.san}: ${COACH[kind].say.replace('{best}', bestSan)}` };
-        if (this._coachVisible()) {
+        if (this._coachVisible(this.labels[ply])) {
           if (kind === 'brilliant') CW.sound.play('unlock');
           this._paintCoach();
         }
       } catch (e) { /* engine stopped or busy: skip this move */ }
     }
-    _coachVisible() { return this.cfg.coach === 'live' || this.over; }
+    /** Live games show every label. Online ('end') shows only good news during play: a live
+     *  "blunder" would tell you the opponent has a tactic, which is engine help. The rest appears at the end. */
+    _coachVisible(l) { return !!l && (this.cfg.coach === 'live' || this.over || ['brilliant', 'best', 'excellent', 'good'].includes(l.kind)); }
     _paintCoach() {
       if (!this.cfg.coach) return;
       const n = this.fens.length - 1;
       const ply = this.viewPly === null ? n : this.viewPly;
-      const vis = this._coachVisible();
       // live view: show your latest rated move even after the reply was played
-      const shown = !vis ? null : this.labels[ply] ? ply : (this.viewPly === null && this.labels[ply - 1] ? ply - 1 : null);
+      const shown = this._coachVisible(this.labels[ply]) ? ply : (this.viewPly === null && this._coachVisible(this.labels[ply - 1]) ? ply - 1 : null);
       const lab = shown !== null ? this.labels[shown] : null;
       this.board.setBadge(lab ? lab.sq : null, lab ? lab.kind : null, lab ? COACH[lab.kind].sym : '');
       this.coachEl.classList.toggle('hidden', !lab);
       this.coachEl.className = 'coach-line' + (lab ? ' ck-' + lab.kind : ' hidden');
       this.coachEl.innerHTML = '';
       if (lab) this.coachEl.append(h('span', { class: 'coach-sym' }, COACH[lab.kind].sym), h('div', null, h('b', null, COACH[lab.kind].name), h('div', { class: 'small' }, lab.text)));
-      if (vis) for (const cell of this.movesEl.querySelectorAll('.mv[data-ply]')) {
+      for (const cell of this.movesEl.querySelectorAll('.mv[data-ply]')) {
         const l = this.labels[+cell.dataset.ply];
-        if (l && !cell.querySelector('.mq')) cell.appendChild(h('span', { class: 'mq ck-' + l.kind, title: COACH[l.kind].name }, COACH[l.kind].sym));
+        if (this._coachVisible(l) && !cell.querySelector('.mq')) cell.appendChild(h('span', { class: 'mq ck-' + l.kind, title: COACH[l.kind].name }, COACH[l.kind].sym));
       }
     }
     /** End-of-game card: accuracy (lichess-style, from win% lost per move) and label counts for one side. */
@@ -220,7 +221,7 @@
       const counts = h('div', { class: 'sum-counts' });
       for (const k of Object.keys(COACH)) {
         const n = ls.filter(l => l.kind === k).length;
-        if (n) counts.appendChild(h('span', { class: 'sum-chip ck-' + k, title: COACH[k].name }, h('b', null, COACH[k].sym), ' ', String(n), ' ', COACH[k].name));
+        if (n) counts.appendChild(h('span', { class: 'sum-chip ck-' + k, title: COACH[k].name }, h('b', null, COACH[k].sym), ' ', String(n), ' ', n > 1 ? COACH[k].plural : COACH[k].name));
       }
       return h('div', { class: 'coach-summary' }, h('div', { class: 'sum-acc' }, h('div', { class: 'muted small' }, title || (color === 'w' ? 'White' : 'Black') + ' accuracy'), h('div', { class: 'big-stat' }, acc + '%')), counts);
     }

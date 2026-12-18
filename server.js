@@ -49,10 +49,23 @@ const token = () => crypto.randomBytes(24).toString('hex');
 function expected(a, b) { return 1 / (1 + Math.pow(10, (b - a) / 400)); }
 function kFactor(games, rating) { return games < 30 ? 40 : rating < 2000 ? 20 : 10; }
 
+// Bump RATING_EPOCH to reset every player: ratings to START_RATING, peaks and puzzles solved to 0
+// (which relocks every skin), equipped skin back to classic.
+const RATING_EPOCH = 2;
+function resetRatings(u) {
+  if (!u || u.ratingEpoch === RATING_EPOCH) return false;
+  u.ratings = { online: START_RATING, bots: START_RATING, puzzles: START_RATING };
+  u.history = { online: [], bots: [], puzzles: [] };
+  u.peaks = { online: 0, bots: 0, puzzles: 0 };
+  u.puzzlesSolved = 0;
+  if (u.progress && u.progress.settings) u.progress.settings.skin = 'classic';
+  u.ratingEpoch = RATING_EPOCH;
+  return true;
+}
 function newUser(username, password) {
   const salt = crypto.randomBytes(16).toString('hex');
   return {
-    username, key: username.toLowerCase(), salt,
+    username, key: username.toLowerCase(), salt, ratingEpoch: RATING_EPOCH,
     hash: crypto.scryptSync(password, salt, 64).toString('hex'),
     created: Date.now(),
     ratings: { online: START_RATING, bots: START_RATING, puzzles: START_RATING },
@@ -65,10 +78,11 @@ function newUser(username, password) {
   };
 }
 function totalGames(g) { return g.w + g.l + g.d; }
+if (Object.values(db.users).map(resetRatings).some(Boolean)) save(true);
 function publicUser(u) {
   return {
     username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games,
-    puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress,
+    puzzlesSolved: u.puzzlesSolved, history: u.history, recent: u.recent, progress: u.progress, ratingEpoch: u.ratingEpoch,
   };
 }
 function profileCard(u) {
@@ -393,6 +407,8 @@ function serveStatic(req, res, pathname) {
 const USERNAME_RE = /^[A-Za-z0-9_-]{3,20}$/;
 
 function mergeProgress(u, body) {
+  // a client that has not seen the latest reset (an old cached tab) would undo it: ignore its push
+  if (body.ratingEpoch !== RATING_EPOCH) return;
   const r = body.ratings || {}, pk = body.peaks || {}, gm = body.games || {}, h = body.history || {};
   for (const k of ['bots', 'puzzles']) {
     if (r[k] != null) u.ratings[k] = num(r[k], 100, 3500, u.ratings[k]);

@@ -297,10 +297,11 @@ label.field > span { display: block; font-size: .85rem; color: var(--muted); mar
 /* ---------- skins ---------- */
 .skin-card { background: var(--panel); border-radius: 14px; padding: 12px; border: 2px solid transparent; display: flex; flex-direction: column; gap: 8px; position: relative; }
 .skin-card.on { border-color: var(--accent); }
-.skin-card.locked .skin-prev { filter: grayscale(.85) brightness(.55); }
+.skin-card.locked .skin-prev { filter: saturate(.75) brightness(.7); }
+.skin-card .badge { white-space: nowrap; flex: none; }
 .skin-prev { display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 8px; overflow: hidden; }
 .skin-prev div { aspect-ratio: 1; background-size: 88%; background-position: center; background-repeat: no-repeat; }
-.skin-card .lock { position: absolute; top: 50px; left: 0; right: 0; text-align: center; font-size: 1.8rem; text-shadow: 0 2px 8px #000; pointer-events: none; }
+.skin-card .lock { position: absolute; top: 18px; right: 18px; font-size: 1.1rem; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, .6); pointer-events: none; }
 .board-swatch { display: grid; grid-template-columns: repeat(4, 1fr); border-radius: 8px; overflow: hidden; aspect-ratio: 2/1; }
 
 /* ---------- puzzles / lessons ---------- */
