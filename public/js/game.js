@@ -125,14 +125,27 @@
     setPlayers(p) {
       this.players = p;
       const o = this.board.orientation;
+      // a Universe member's animated skin: their opponent sees it on their pieces and avatar
+      const skins = {};
+      for (const c of ['w', 'b']) { const sk = p[c] && !p[c].me && store.settings().othersSkins !== false ? Universe.skinOfTags(p[c].tags) : null; if (sk) skins[c] = sk; }
+      this.sideSkins = skins;
+      this.board.setSideSkins(Object.keys(skins).length ? skins : null);
+      // move trails: a Universe member's moves glow (online, each side by its own membership)
+      const online = ['w', 'b'].some(c => p[c] && p[c].tags);
+      const mineOn = CW.universe.has() && store.settings().trails !== false;
+      this.board.opts.trails = online
+        ? { w: p.w && (p.w.me ? mineOn : (p.w.tags || []).includes('universe')), b: p.b && (p.b.me ? mineOn : (p.b.tags || []).includes('universe')) }
+        : (mineOn ? { w: true, b: true } : null);
       const fill = (bar, c) => {
         const pl = p[c] || {};
-        bar.avatar.textContent = pl.avatar || (c === 'w' ? '♔' : '♚');
-        bar.avatar.style.background = pl.avatar ? '' : (c === 'w' ? '#e9ecf1' : '#2b2f38');
+        const sk = Universe.skinOfTags(pl.tags);
+        bar.avatar.classList.toggle('uni-av', !!sk);
+        if (sk) { bar.avatar.innerHTML = ''; bar.avatar.appendChild(h('img', { src: Pieces.pieceUrl(sk, c, 'k'), alt: '' })); bar.avatar.style.background = ''; }
+        else { bar.avatar.textContent = pl.avatar || (c === 'w' ? '♔' : '♚'); bar.avatar.style.background = pl.avatar ? '' : (c === 'w' ? '#e9ecf1' : '#2b2f38'); }
         bar.avatar.style.color = c === 'w' ? '#222' : '#eee';
         bar.name.textContent = pl.name || (c === 'w' ? 'White' : 'Black');
         bar.rating.textContent = pl.rating ? `(${pl.rating})` : '';
-        bar.tags.innerHTML = ''; const nt = CW.nameTags(pl.tags); if (nt) bar.tags.appendChild(nt);
+        bar.tags.innerHTML = ''; const nt = CW.nameTags(pl.tags, true); if (nt) bar.tags.appendChild(nt);
         bar.color = c;
       };
       fill(this.top, o === 'w' ? 'b' : 'w');
@@ -325,13 +338,17 @@
     _renderCaptured(fen) {
       fen = fen || this.fens[this.viewPly === null ? this.fens.length - 1 : this.viewPly];
       if (!fen) return;
-      const m = CW.material(fen);
-      const skin = store.settings().skin;
+      const m = CW.material(fen, this.startFen);
+      const skin = CW.look.skin();
       for (const bar of [this.top, this.bottom]) {
         const c = bar.color;
         const caps = m[c];
         bar.captured.innerHTML = '';
-        caps.forEach(t => bar.captured.appendChild(h('img', { src: Pieces.pieceUrl(skin, c === 'w' ? 'b' : 'w', t), alt: t })));
+        const oc = c === 'w' ? 'b' : 'w';
+        const img = t => h('img', { src: Pieces.pieceUrl((this.sideSkins && this.sideSkins[oc]) || skin, oc, t), alt: t });
+        if (caps.length > 10) { // big custom armies: one picture per kind with a count
+          for (const t of ['q', 'r', 'b', 'n', 'p']) { const n = caps.filter(x => x === t).length; if (n) bar.captured.append(img(t), h('span', { class: 'cap-n' }, '×' + n)); }
+        } else caps.forEach(t => bar.captured.appendChild(img(t)));
         const adv = c === 'w' ? m.adv : -m.adv;
         if (adv > 0) bar.captured.appendChild(h('span', { class: 'adv' }, '+' + adv));
       }
@@ -506,7 +523,7 @@
       showResult(rt, reason, rated && moves >= 2 ? { before, after } : null, [
         { label: 'Analyze', onClick: () => CW.openAnalysis(gv.startFen, gv.uciMoves(), color) },
         { label: 'Rematch', cls: 'btn-primary', onClick: () => CW.go(`#/bot/${bot.id}?color=${color === 'w' ? 'b' : 'w'}&rated=${rated ? 1 : 0}&tc=${o.tc || 'none'}&t=${Date.now()}`) },
-      ], gv.coachSummary(color, 'Your accuracy'));
+      ], gv.coachSummary(color, 'Your accuracy'), { gv, result, reason, uni: rt.score === 1 && CW.universe.has() && store.settings().celebrate !== false });
     }
 
     async function makeCasual(what) {
@@ -568,7 +585,43 @@
     return () => { if (!ended) persist(); CW.engine.stop(); gv.destroy(); };
   };
 
-  function showResult(rt, reason, rating, actions, extra) {
+  /** Universe victory finisher: on checkmate the beaten king topples and cracks, then fireworks in
+   * the winner's colours. Plays when the winner has Universe (so their opponent sees it too).
+   * fin: { gv, result, reason, uni }. Returns how long to wait before the result window. */
+  function finale(fin) {
+    if (!fin || !fin.uni || !fin.gv || fin.result === '1/2-1/2' || !fin.result || store.settings().animation === false) return 0;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
+    const b = fin.gv.board, win = fin.result === '1-0' ? 'w' : 'b', lose = win === 'w' ? 'b' : 'w';
+    const layer = h('div', { class: 'fin-layer', 'aria-hidden': 'true' });
+    b.el.appendChild(layer);
+    setTimeout(() => layer.remove(), 3200);
+    let t = 0;
+    if (fin.reason === 'checkmate') {
+      const ksq = Object.keys(b.els).find(sq => b.els[sq].dataset.piece === lose + 'k');
+      const k = ksq && b.els[ksq];
+      if (k && k.animate) {
+        k.style.zIndex = 6;
+        const base = k.style.transform; // its place on the board
+        k.animate([{ transform: base + ' rotate(0deg)', filter: 'none' }, { transform: base + ' rotate(-12deg)', offset: 0.12 }, { transform: base + ' rotate(10deg)', offset: 0.24 }, { transform: base + ' rotate(-6deg)', offset: 0.34 },
+          { transform: base + ' translate(28%, 18%) rotate(92deg)', filter: 'grayscale(1) brightness(.75)', offset: 0.7 }, { transform: base + ' translate(28%, 22%) rotate(84deg)', filter: 'grayscale(1) brightness(.6)' }], { duration: 1300, easing: 'ease-in', fill: 'forwards' });
+        setTimeout(() => { const crack = h('div', { class: 'fin-crack' }); crack.style.transform = k.style.transform; layer.appendChild(crack); b._shake && b._shake(140); try { CW.sound.play('k-smash'); } catch (e) { /* no sound */ } }, 900);
+      }
+      setTimeout(() => layer.appendChild(h('div', { class: 'fin-stamp' }, 'CHECKMATE')), 700);
+      t = 1500;
+    }
+    const cols = win === 'w' ? ['#fff6d5', '#ffd34e', '#9be7ff', '#ffffff'] : ['#b98cff', '#ff6fb1', '#5ab0ff', '#ffd34e'];
+    for (let i = 0; i < 6; i++) setTimeout(() => {
+      const x = 15 + Math.random() * 70, y = 12 + Math.random() * 55, c = cols[i % cols.length];
+      const fw = h('div', { class: 'fin-fw', style: { left: x + '%', top: y + '%' } });
+      for (let j = 0; j < 18; j++) { const a = j / 18 * Math.PI * 2, d = 40 + Math.random() * 40; fw.appendChild(h('i', { style: { background: c, '--fx': Math.cos(a) * d + 'px', '--fy': Math.sin(a) * d + 'px' } })); }
+      layer.appendChild(fw);
+      try { CW.sound.play('k-shot'); } catch (e) { /* no sound */ }
+    }, (fin.reason === 'checkmate' ? 900 : 0) + i * 260);
+    return t || 1100;
+  }
+  function showResult(rt, reason, rating, actions, extra, fin) {
+    const wait = finale(fin);
+    if (wait) { setTimeout(() => showResult(rt, reason, rating, actions, extra), wait); return; }
     const body = h('div', null, h('div', { class: 'result-big' }, rt.title), h('p', { class: 'muted', style: { textAlign: 'center', margin: '4px 0' } }, 'by ' + reason));
     if (rating) {
       const d = rating.after - rating.before;
@@ -616,7 +669,7 @@
       gv.setStatus(`<b>${rt.title}</b> <span class="muted">· ${CW.esc(reason)}</span>`);
       CW.sound.play('end');
       controls();
-      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + (o.fen ? '&fen=' + encodeURIComponent(o.fen) : '') + '&t=' + Date.now()) }], [gv.coachSummary('w'), gv.coachSummary('b')]);
+      showResult(rt, reason, null, [{ label: 'Play again', cls: 'btn-primary', onClick: () => CW.go('#/local?tc=' + (o.tc || 'none') + (o.fen ? '&fen=' + encodeURIComponent(o.fen) : '') + '&t=' + Date.now()) }], [gv.coachSummary('w'), gv.coachSummary('b')], { gv, result, reason, uni: CW.universe.has() && store.settings().celebrate !== false });
     }
     function controls() {
       const c = gv.controls; c.innerHTML = '';
@@ -663,6 +716,7 @@
       if (this.es) return;
       const es = this.es = new EventSource(CW.api.base + '/api/stream?token=' + encodeURIComponent(this.token));
       es.addEventListener('hello', () => { this.connected = true; this.emit('hello', null); });
+      es.addEventListener('banned', e => { let r = ''; try { r = JSON.parse(e.data).reason; } catch (err) { /* none */ } CW.auth.banned('This account has been banned' + (r ? ': ' + r : '.')); });
       es.addEventListener('game', e => { try { this.emit('game', JSON.parse(e.data)); } catch (err) { /* ignore */ } });
       es.onerror = () => {
         this.connected = false;
@@ -756,25 +810,34 @@
     const chatCard = h('div', { class: 'card' }, h('h3', null, 'Chat'), chatLog,
       h('div', { class: 'chips' }, ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 'Thanks!', 'Good game!', 'Well played!', 'Rematch?'].map((t, i) =>
         h('button', { class: 'chip', onclick: () => T.act('chat', { i }).catch(e => CW.toast(e.message, 'bad')) }, t))));
-    // free chat: a Universe perk, checked by the server (hosted matches keep the quick phrases)
+    // free chat and emotes: Universe perks, checked by the server (hosted matches keep the quick phrases)
+    let seenChatAt = null;
+    function emoteFx(text, mine) {
+      if (!gv) return;
+      const el = h('div', { class: 'emote-fx ' + (mine ? 'mine' : 'theirs') }, text);
+      el.style.left = (25 + Math.random() * 50) + '%';
+      gv.board.el.appendChild(el);
+      setTimeout(() => el.remove(), 2300);
+    }
     if (!p2p) {
       if (CW.universe.has()) {
+        chatCard.appendChild(h('div', { class: 'emote-row' }, Universe.EMOTES.map((e, i) => h('button', { class: 'emote-btn', title: 'Send ' + e, onclick: () => T.act('chat', { emote: i }).catch(err => CW.toast(err.message, 'bad')) }, e))));
         const inp = h('input', { type: 'text', maxlength: 140, placeholder: 'Type a message…', autocomplete: 'off' });
         const send = () => { const text = inp.value.trim(); if (!text) return; inp.value = ''; T.act('chat', { text }).catch(e => CW.toast(e.message, 'bad')); };
         chatCard.appendChild(h('form', { class: 'chat-free', onsubmit: e => { e.preventDefault(); send(); } }, inp, h('button', { class: 'btn btn-sm btn-primary', type: 'submit' }, 'Send')));
-      } else chatCard.appendChild(h('div', { class: 'muted small', style: { marginTop: '8px' } }, '💬 Type your own messages with ', h('a', { href: '#/universe' }, 'Universe'), '.'));
+      } else chatCard.appendChild(h('div', { class: 'muted small', style: { marginTop: '8px' } }, '💬 Type your own messages and send animated emotes with ', h('a', { href: '#/universe' }, 'Universe'), '.'));
     }
 
     function players(s) {
       return {
-        w: { name: s.white.name, rating: s.white.rating, tags: s.white.tags, avatar: s.you === 'w' ? '🙂' : '🌐' },
-        b: { name: s.black.name, rating: s.black.rating, tags: s.black.tags, avatar: s.you === 'b' ? '🙂' : '🌐' },
+        w: { name: s.white.name, rating: s.white.rating, tags: s.white.tags, me: s.you === 'w', avatar: s.you === 'w' ? '🙂' : '🌐' },
+        b: { name: s.black.name, rating: s.black.rating, tags: s.black.tags, me: s.you === 'b', avatar: s.you === 'b' ? '🙂' : '🌐' },
       };
     }
 
     function build(s) {
       wrap.innerHTML = '';
-      gv = new GameView(wrap, { coach: 'end',
+      gv = new GameView(wrap, { coach: 'end', startFen: s.startFen || undefined,
         orientation: s.you || 'w', players: players(s), moves: s.moves,
         movable: c => st && st.status === 'active' && st.you === c,
         clock, side: h('div', null, sideCard, drawBanner),
@@ -828,8 +891,12 @@
           const myRating = s.you ? (s.you === 'w' ? s.white.rating : s.black.rating) : null;
           showResult(rt, s.reason, rc != null && myRating ? { before: myRating, after: myRating + rc } : null, [
             { label: 'Rematch', cls: 'btn-primary', onClick: () => rematch() },
-          ], s.you ? gv.coachSummary(s.you, 'Your accuracy') : null);
-          if (s.you && s.reason !== 'aborted') CW.achievements.record({ startFen: ChessCore.START_FEN, moves: s.moves, result: s.result, me: s.you, myRating: s.you === 'w' ? s.white.rating : s.black.rating, oppRating: s.you === 'w' ? s.black.rating : s.white.rating });
+          ], s.you ? gv.coachSummary(s.you, 'Your accuracy') : null, (() => {
+            // the winner's Universe finisher, seen by both players
+            const wc = s.result === '1-0' ? 'w' : s.result === '0-1' ? 'b' : null, wp = wc && (wc === 'w' ? s.white : s.black);
+            return { gv, result: s.result, reason: s.reason, uni: !!wc && (wc === s.you ? CW.universe.has() && store.settings().celebrate !== false : !!(wp && wp.tags && wp.tags.includes('universe'))) };
+          })());
+          if (s.you && s.reason !== 'aborted') CW.achievements.record({ startFen: s.startFen || ChessCore.START_FEN, moves: s.moves, result: s.result, me: s.you, myRating: s.you === 'w' ? s.white.rating : s.black.rating, oppRating: s.you === 'w' ? s.black.rating : s.white.rating });
           if (store.session && !p2p) setTimeout(() => CW.sync.pull(), 1500);
         }
       }
@@ -866,8 +933,13 @@
       }
       // chat
       chatLog.innerHTML = '';
-      s.chat.forEach(m => chatLog.appendChild(h('div', { class: m.from === s.you ? 'me' : 'them' }, (m.from === s.you ? 'You' : (m.from === 'w' ? s.white.name : s.black.name)) + ': ' + m.text)));
+      s.chat.forEach(m => chatLog.appendChild(h('div', { class: (m.from === s.you ? 'me' : 'them') + (m.emote ? ' emote' : '') }, (m.from === s.you ? 'You' : (m.from === 'w' ? s.white.name : s.black.name)) + ': ' + m.text)));
       chatLog.scrollTop = chatLog.scrollHeight;
+      // new emotes burst over the board for both players
+      const lastAt = s.chat.length ? s.chat[s.chat.length - 1].at : 0;
+      if (seenChatAt === null) seenChatAt = lastAt;
+      for (const m of s.chat) if (m.emote && m.at > seenChatAt && Date.now() - m.at < 15000) emoteFx(m.text, m.from === s.you);
+      seenChatAt = Math.max(seenChatAt, lastAt);
       // controls
       const c = gv.controls; c.innerHTML = '';
       if (!s.you) return;
@@ -880,7 +952,7 @@
         c.appendChild(btn(iAsked ? 'Rematch sent…' : theyAsked ? '✔ Accept rematch' : 'Rematch', 'btn-primary', rematch));
         if (p2p) c.appendChild(btn('Leave match', '', () => { T.leave(); CW.go('#/play'); }));
         else c.appendChild(btn('New opponent', '', () => CW.go('#/play?seek=' + encodeURIComponent(s.tc) + '&rated=' + (s.rated ? 1 : 0))));
-        c.appendChild(btn('Analyze', '', () => CW.openAnalysis(ChessCore.START_FEN, s.moves, s.you)));
+        c.appendChild(btn('Analyze', '', () => CW.openAnalysis(s.startFen || ChessCore.START_FEN, s.moves, s.you)));
       }
     }
     function rematch() { T.act('rematch').then(d => { if (d && d.gameId) CW.go('#/online/' + d.gameId); }).catch(e => CW.toast(e.message, 'bad')); }

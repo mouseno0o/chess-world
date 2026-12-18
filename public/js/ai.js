@@ -143,20 +143,24 @@
       return false;
     }
 
-    qsearch(pos, alpha, beta, ply) {
+    qsearch(pos, alpha, beta, ply, qd) {
       if ((++this.nodes & 2047) === 0 && Date.now() > this.deadline) throw new StopSearch();
+      qd = qd || 0;
       const stand = evaluate(pos);
       if (stand >= beta) return stand;
       if (stand > alpha) alpha = stand;
-      if (ply > 60) return stand;
+      // capture chains are capped: boards packed with queens (custom armies) would otherwise explode
+      if (ply > 60 || qd >= this.qmax) return stand;
       const moves = pos._gen(true);
       this._order(moves, 0, ply);
       const us = pos.turn;
       for (const m of moves) {
         if (stand + VAL[m.captured & 7] + (m.promotion ? 800 : 0) + 200 < alpha) continue; // delta pruning
+        // deep in a capture chain, skip losing captures (a bigger piece taking a defended smaller one)
+        if (qd >= 2 && !m.promotion && VAL[m.piece & 7] > VAL[m.captured & 7] && pos._attacked(m.to, us ^ 1)) continue;
         pos._make(m);
         if (pos._attacked(pos.kings[us], us ^ 1)) { pos._unmake(); continue; }
-        const s = -this.qsearch(pos, -beta, -alpha, ply + 1);
+        const s = -this.qsearch(pos, -beta, -alpha, ply + 1, qd + 1);
         pos._unmake();
         if (s >= beta) return s;
         if (s > alpha) alpha = s;
@@ -287,6 +291,10 @@
       this.useNull = opts.useNull !== false;
       this.history.fill(0);
       this.path = (opts.gameHashes || []).slice(0, -1);
+      // crowded custom armies (lots of queens, rooks, bishops) get shorter capture chains
+      let big = 0;
+      for (let sq = 0; sq < 128; sq++) { if (sq & 0x88) { sq += 7; continue; } const t = pos.board[sq] & 7; if (t === QUEEN || t === ROOK || t === BISHOP) big++; }
+      this.qmax = big > 16 ? 3 : 8;
       const legal = pos._legal();
       if (!legal.length) return { move: null, score: 0, depth: 0, pv: [], nodes: 0 };
       if (legal.length === 1 && !opts.analysis) return { move: pos._uci(legal[0]), score: 0, depth: 0, pv: [pos._uci(legal[0])], nodes: 0 };

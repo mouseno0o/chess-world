@@ -45,7 +45,8 @@ ok(s.owner.every(o => o === -1) && s.armies.every(a => a === 0) && s.phase === '
   ok(st.phase === 'reinforce' && st.turn === st.first && st.armies.reduce((a, x) => a + x, 0) === 105, 'setup ends with exactly 3 x 35 armies on the map');
 }
 const r4 = C.newGame([{}, {}, {}, {}], rng, { deal: 'random' });
-ok(r4.owner.every(o => o >= 0) && r4.setup.every((n, i) => n === 30 - r4.owner.filter(o => o === i).length), 'random deal: territories dealt with 1 army, the rest of 30 to place');
+ok(r4.owner.every(o => o >= 0) && r4.armies.every(a => a === 1) && r4.phase === 'reinforce' && r4.turn === r4.first && r4.pool === C.income(r4, r4.turn),
+  'random deal: 1 army on every territory, no setup, turn 1 starts with normal reinforcements');
 s = C.newGame([{ name: 'A' }, { name: 'B' }, { name: 'C' }], rng, { deal: 'random' });
 threw = false;
 try { C.apply(s, (s.turn + 1) % 3, { type: 'place', t: s.owner.indexOf((s.turn + 1) % 3), n: 1 }); } catch (e) { threw = e.rule; }

@@ -87,9 +87,9 @@ const BOT_LEVELS = {
   // ------------------------------------------------------------------ setup
   /**
    * players: [{ id, name, bot: false | 'easy' | 'normal' | 'hard' }] (2–6)
-   * opts.deal: 'claim' (default, classic: take turns claiming empty territories with one army each,
-   * then place the rest) or 'random' (territories dealt out with one army each, then place the rest).
-   * Either way each player's starting armies (START_ARMIES) include the ones on their territories.
+   * opts.deal: 'random' (default: territories dealt out with one army each, and the first turn starts
+   * straight away with normal reinforcements) or 'claim' (classic: take turns claiming empty territories
+   * with one army each, then place the rest of START_ARMIES, which include the claimed ones).
    */
   function newGame(players, rng, opts) {
     opts = opts || {};
@@ -104,11 +104,17 @@ const BOT_LEVELS = {
     };
     s.first = s.turn;
     s.setup = s.players.map(() => START_ARMIES[np]);
+    s.deck = shuffle([...Array(N).keys()].map(t => ({ t, sym: SYMBOLS[t % 3] })).concat([{ t: -1, sym: 'wild' }, { t: -1, sym: 'wild' }]), rng);
     if (s.deal === 'random') {
-      shuffle([...Array(N).keys()], rng).forEach((t, k) => { const o = (s.first + k) % np; s.owner[t] = o; s.armies[t] = 1; s.setup[o]--; });
+      // quick start: territories are dealt out with one army each and the first turn begins at once
+      // (normal reinforcements: territories / 3, at least 3, plus continent bonuses)
+      shuffle([...Array(N).keys()], rng).forEach((t, k) => { const o = (s.first + k) % np; s.owner[t] = o; s.armies[t] = 1; });
+      s.setup = s.players.map(() => 0);
+      log(s, { type: 'start' });
+      startTurn(s);
+      return s;
     }
     s.pool = setupPool(s, s.turn);
-    s.deck = shuffle([...Array(N).keys()].map(t => ({ t, sym: SYMBOLS[t % 3] })).concat([{ t: -1, sym: 'wild' }, { t: -1, sym: 'wild' }]), rng);
     log(s, { type: 'start' });
     return s;
   }

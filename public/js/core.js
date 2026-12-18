@@ -99,6 +99,24 @@
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
   }
+  function sweep(f0, f1, dur, type, vol, when) {
+    const a = ac(); if (!a) return;
+    const t = a.currentTime + (when || 0);
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol || 0.2, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(dur, freq, vol, when, kind) {
+    const a = ac(); if (!a) return;
+    const t = a.currentTime + (when || 0);
+    const len = Math.floor(a.sampleRate * dur), buf = a.createBuffer(1, len, a.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2);
+    const src = a.createBufferSource(); src.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = kind || 'bandpass'; f.frequency.value = freq; f.Q.value = 0.9;
+    const g = a.createGain(); g.gain.value = vol;
+    src.connect(f); f.connect(g); g.connect(a.destination); src.start(t);
+  }
   function knock(vol, freq, when) {
     const a = ac(); if (!a) return;
     const t = a.currentTime + (when || 0);
@@ -127,6 +145,13 @@
           case 'bad': tone(200, 0.25, 'sawtooth', 0.08); break;
           case 'unlock': [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.3, 'triangle', 0.14, i * 0.08)); break;
           case 'tick': tone(1200, 0.03, 'square', 0.03); break;
+          // kill animations (Universe)
+          case 'k-shot': knock(1.4, 2600); sweep(1800, 300, 0.09, 'square', 0.05); knock(0.9, 700, 0.13); break;
+          case 'k-stomp': sweep(180, 50, 0.22, 'sine', 0.5, 0.17); knock(1.3, 380, 0.17); knock(0.7, 900, 0.2); break;
+          case 'k-slash': noise(0.18, 3800, 0.5, 0, 'highpass'); noise(0.12, 5200, 0.35, 0.09, 'highpass'); tone(1900, 0.18, 'triangle', 0.05, 0.16); break;
+          case 'k-smash': knock(1.5, 260, 0.16); noise(0.35, 900, 0.6, 0.17, 'lowpass'); knock(0.8, 1700, 0.24); break;
+          case 'k-zap': noise(0.28, 2400, 0.45, 0, 'bandpass'); sweep(2400, 120, 0.3, 'sawtooth', 0.06); break;
+          case 'k-punch': knock(1.5, 500, 0.15); sweep(400, 90, 0.15, 'sine', 0.4, 0.15); break;
         }
       } catch (e) { /* audio unavailable */ }
     },
@@ -135,7 +160,7 @@
     if (!mv) return;
     if (mv.san.includes('+') || mv.san.includes('#')) CW.sound.play('check');
     else if (mv.flags.includes('k') || mv.flags.includes('q')) CW.sound.play('castle');
-    else if (mv.captured) CW.sound.play('capture');
+    else if (mv.captured) { if (!(CW.look && CW.look.killFx())) CW.sound.play('capture'); } // kill animations bring their own sound
     else CW.sound.play('move');
   };
 
@@ -149,7 +174,7 @@
   // ------------------------------------------------------------ profile store
   const START = 100;
   const RATING_EPOCH = 2; // must match the servers: a new number resets ratings, peaks, puzzles solved and skins
-  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true, bg: 'none', killFx: true };
+  const DEFAULT_SETTINGS = { skin: 'classic', board: 'meadow', sound: true, coords: true, showDests: true, autoQueen: false, animation: true, autoFlip: false, coach: true, bg: 'none', killFx: true, othersSkins: true, trails: true, celebrate: true };
   function defaultProfile(username) {
     return {
       v: 1, username: username || null, ratingEpoch: RATING_EPOCH,
@@ -239,6 +264,7 @@
       if (!res.ok || !data) {
         const err = new Error((data && data.error) || `Server error (${res.status})`);
         err.status = res.status; err.data = data;
+        if (data && data.banned && store.session && tok === store.session.token) CW.auth.banned(data.error);
         throw err;
       }
       return data;
@@ -352,6 +378,16 @@
       document.dispatchEvent(new CustomEvent('cw:auth'));
       document.dispatchEvent(new CustomEvent('cw:profile'));
     },
+    /** senpai banned this account: sign out on this device and say why */
+    banned(msg) {
+      if (!store.session) return;
+      store.session = null; LS.del('cw_session'); store.load();
+      if (CW.online) CW.online.reset();
+      document.dispatchEvent(new CustomEvent('cw:auth'));
+      document.dispatchEvent(new CustomEvent('cw:profile'));
+      CW.modal({ title: '⛔ Account banned', body: h('p', null, msg || 'This account has been banned.'), actions: [{ label: 'OK', cls: 'btn-primary' }] });
+      CW.go('#/');
+    },
     expired() {
       store.session = null; LS.del('cw_session'); store.load();
       CW.toast('Your session expired — please sign in again', 'bad');
@@ -422,10 +458,19 @@
   document.addEventListener('cw:profile', () => CW.applyBackground());
   document.addEventListener('cw:auth', () => CW.applyBackground());
   /** name tags (senpai, Universe) shown next to a player's name */
-  CW.nameTags = function (tags) {
+  /** name tags (senpai, Universe) and a Universe member's animated icon; noIcon when an avatar already shows it */
+  CW.nameTags = function (tags, noIcon) {
     const list = (tags || []).filter(t => t === 'senpai' || t === 'universe');
-    if (!list.length) return null;
-    return h('span', { class: 'ntags' }, list.map(t => h('span', { class: 'ntag ' + t, title: t === 'senpai' ? 'Senpai: runs Chess World' : 'Universe member' }, t === 'senpai' ? '★ senpai' : '🌌 Universe')));
+    const sk = noIcon ? null : Universe.skinOfTags(tags);
+    if (!list.length && !sk) return null;
+    return h('span', { class: 'ntags' },
+      sk ? CW.uniIcon(sk) : null,
+      list.map(t => h('span', { class: 'ntag ' + t, title: t === 'senpai' ? 'Senpai: runs Chess World' : 'Universe member' }, t === 'senpai' ? '★ senpai' : '🌌 Universe')));
+  };
+  /** a small animated king in a Universe member's skin */
+  CW.uniIcon = function (skin, big) {
+    const sk = Pieces.SKINS.find(x => x.id === skin);
+    return h('span', { class: 'uicon' + (big ? ' big' : ''), title: (sk ? sk.name : 'Universe') + ' (animated Universe skin)' }, h('img', { src: Pieces.pieceUrl(skin, 'w', 'k'), alt: '' }));
   };
 
   // ------------------------------------------------------------ achievements (each unlocks a skin)
@@ -483,6 +528,7 @@
     /** evaluate a finished game and store anything new (fires the skin-unlock modal) */
     record(g) {
       if (!store.profile) return [];
+      if (g.startFen && !Universe.isStandard(g.startFen)) return []; // custom armies can't farm achievement skins
       const fresh = this.evaluate(g).filter(id => !this.has(id));
       if (fresh.length) {
         store.update(p => { for (const id of fresh) p.progress.achievements[id] = Date.now(); });
@@ -573,18 +619,22 @@
   };
 
   // ------------------------------------------------------------ misc
-  CW.material = function (fen) {
-    const counts = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
-    for (const ch of fen.split(' ')[0]) {
-      const l = ch.toLowerCase();
-      if ('pnbrq'.includes(l)) counts[ch === l ? 'b' : 'w'][l]++;
-    }
-    const start = { p: 8, n: 2, b: 2, r: 2, q: 1 }, val = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+  /** captured pieces and material balance; startFen (custom armies) sets what each side began with */
+  CW.material = function (fen, startFen) {
+    const count = f => {
+      const c = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
+      for (const ch of f.split(' ')[0]) { const l = ch.toLowerCase(); if ('pnbrq'.includes(l)) c[ch === l ? 'b' : 'w'][l]++; }
+      return c;
+    };
+    const counts = count(fen);
+    const s0 = startFen && !Universe.isStandard(startFen) ? count(startFen) : null;
+    const std = { p: 8, n: 2, b: 2, r: 2, q: 1 }, val = { p: 1, n: 3, b: 3, r: 5, q: 9 };
     const out = { w: [], b: [], adv: 0 };
     for (const t of ['q', 'r', 'b', 'n', 'p']) {
       // pieces of black captured by white
-      for (let i = counts.b[t]; i < start[t]; i++) out.w.push(t);
-      for (let i = counts.w[t]; i < start[t]; i++) out.b.push(t);
+      for (let i = counts.b[t]; i < (s0 ? s0.b[t] : std[t]); i++) out.w.push(t);
+      for (let i = counts.w[t]; i < (s0 ? s0.w[t] : std[t]); i++) out.b.push(t);
+      if (s0) out.adv -= (s0.w[t] - s0.b[t]) * val[t]; // custom armies: count from the starting balance
       out.adv += (counts.w[t] - counts.b[t]) * val[t];
     }
     return out;

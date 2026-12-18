@@ -29,23 +29,126 @@
     if (seg) return h('button', { class: custom ? 'on' : '', onclick: click }, custom ? '⏱ ' + cur : '⏱ Custom');
     return h('button', { class: 'tc-btn' + (custom ? ' on' : ''), onclick: click }, custom ? cur : '⏱', h('small', null, custom ? 'Custom' : 'Custom 🌌'));
   };
-  /** set up a custom starting position (FEN) for offline games */
+  /** Army builder: pick an army for each side (all queens, all bishops, a lone king...), edit the
+   * board square by square, or paste a FEN. Calls onPick(fen) or onPick(null) for the standard start. */
   CW.customFenModal = function (cur, onPick) {
-    const ta = h('textarea', { rows: 3, spellcheck: 'false', placeholder: 'e.g. 4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', style: { width: '100%', fontFamily: 'monospace' } });
-    ta.value = cur || '';
-    const err = h('div', { class: 'small', style: { color: '#ff9a9a', minHeight: '18px' } });
-    CW.modal({
-      title: '♟ Custom starting position',
-      body: h('div', null, h('p', { class: 'muted small' }, 'Paste a position in FEN notation (you can copy one from the analysis board). Games from a custom position are always casual.'), ta, err),
-      actions: [{ label: 'Standard start', onClick: () => onPick(null) }, { label: 'Use position', cls: 'btn-primary', onClick: () => {
-        const fen = ta.value.trim().replace(/\s+/g, ' ');
-        try { const c = new ChessCore.Chess(fen); if (c.isGameOver()) throw new Error('That position is already over'); onPick(c.fen()); }
-        catch (e) { err.textContent = e.message || 'Not a valid position'; return false; }
+    const board = {}; // 'e1' -> 'K'
+    let turn = 'w', castle = 'KQkq', tool = 'Q', side = { w: 'classic', b: 'classic' };
+    const load = fen => {
+      for (const k in board) delete board[k];
+      const parts = fen.split(' ');
+      parts[0].split('/').forEach((row, r) => { let f = 0; for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { board['abcdefgh'[f] + (8 - r)] = ch; f++; } } });
+      turn = parts[1] === 'b' ? 'b' : 'w'; castle = parts[2] || '-';
+    };
+    const fenOf = () => {
+      const rows = [];
+      for (let r = 8; r >= 1; r--) { let row = '', e = 0; for (const f of 'abcdefgh') { const pc = board[f + r]; if (pc) { if (e) row += e; e = 0; row += pc; } else e++; } if (e) row += e; rows.push(row); }
+      return rows.join('/') + ' ' + turn + ' ' + (castle || '-') + ' - 0 1';
+    };
+    load(cur || ChessCore.START_FEN);
+    const skin = CW.look.skin();
+    const grid = h('div', { class: 'ed-board' });
+    const err = h('div', { class: 'small ed-err' });
+    const fenIn = h('input', { type: 'text', spellcheck: 'false', class: 'ed-fen', 'aria-label': 'FEN' });
+    const turnSeg = h('div', { class: 'seg' });
+    const pal = h('div', { class: 'ed-pal' });
+    const armyRow = c => {
+      const sel = h('select', { 'aria-label': (c === 'w' ? 'White' : 'Black') + ' army' },
+        h('option', { value: '' }, 'Custom'), Universe.ARMIES.map(a => h('option', { value: a.id }, a.icon + ' ' + a.name)));
+      sel.value = side[c] || '';
+      sel.addEventListener('change', () => {
+        if (!sel.value) return;
+        side[c] = sel.value;
+        const ranks = c === 'w' ? ['1', '2'] : ['8', '7'];
+        // the army replaces that side's pieces; the other side keeps its own
+        for (const k in board) if ((board[k] === board[k].toUpperCase()) === (c === 'w')) delete board[k];
+        const army = Universe.armyFen(sel.value, sel.value).split(' ')[0].split('/');
+        const rowsFor = c === 'w' ? [army[7], army[6]] : [army[0], army[1]];
+        rowsFor.forEach((row, i) => { let f = 0; for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { board['abcdefgh'[f] + ranks[i]] = ch; f++; } } });
+        const cs = (side.w === 'classic' ? 'KQ' : '') + (side.b === 'classic' ? 'kq' : '');
+        castle = cs || '-';
+        draw();
+      });
+      return h('label', { class: 'field ed-army' }, h('span', null, c === 'w' ? '⚪ White army' : '⚫ Black army'), sel);
+    };
+    const selW = armyRow('w'), selB = armyRow('b');
+    function check() {
+      const r = Universe.checkSetup(fenOf(), ChessCore.Chess);
+      err.textContent = r.error ? '⚠ ' + r.error : '✓ Ready to play';
+      err.classList.toggle('ok', !r.error);
+      return r;
+    }
+    function draw() {
+      grid.innerHTML = '';
+      for (let r = 8; r >= 1; r--) for (const f of 'abcdefgh') {
+        const sq = f + r, pc = board[sq];
+        const cell = h('button', { class: 'ed-sq ' + (('abcdefgh'.indexOf(f) + r) % 2 ? 'light' : 'dark'), 'aria-label': sq, onclick: () => {
+          const colorOf = pcs => pcs === pcs.toUpperCase() ? 'w' : 'b';
+          if (board[sq]) side[colorOf(board[sq])] = ''; // the army is now custom
+          if (tool === 'x' || board[sq] === tool) delete board[sq];
+          else {
+            if (tool === 'K' || tool === 'k') for (const k in board) if (board[k] === tool) delete board[k]; // one king each
+            board[sq] = tool;
+            side[colorOf(tool)] = '';
+          }
+          castle = castle.split('').filter(ch => ({ K: board.e1 === 'K' && board.h1 === 'R', Q: board.e1 === 'K' && board.a1 === 'R', k: board.e8 === 'k' && board.h8 === 'r', q: board.e8 === 'k' && board.a8 === 'r' })[ch]).join('') || '-';
+          draw();
+        } });
+        if (pc) cell.appendChild(h('img', { src: Pieces.pieceUrl(skin, pc === pc.toUpperCase() ? 'w' : 'b', pc.toLowerCase()), alt: pc, draggable: 'false' }));
+        grid.appendChild(cell);
+      }
+      selW.querySelector('select').value = side.w || '';
+      selB.querySelector('select').value = side.b || '';
+      turnSeg.innerHTML = '';
+      [['w', 'White to move'], ['b', 'Black to move']].forEach(([v, l]) => turnSeg.appendChild(h('button', { class: turn === v ? 'on' : '', onclick: () => { turn = v; draw(); } }, l)));
+      pal.innerHTML = '';
+      for (const c of ['w', 'b']) for (const t of 'kqrbnp') {
+        const code = c === 'w' ? t.toUpperCase() : t;
+        pal.appendChild(h('button', { class: 'ed-tool' + (tool === code ? ' on' : ''), 'aria-label': (c === 'w' ? 'white ' : 'black ') + t, onclick: () => { tool = code; draw(); } },
+          h('img', { src: Pieces.pieceUrl(skin, c, t), alt: '', draggable: 'false' })));
+      }
+      pal.appendChild(h('button', { class: 'ed-tool ed-x' + (tool === 'x' ? ' on' : ''), 'aria-label': 'eraser', onclick: () => { tool = 'x'; draw(); } }, '⌫'));
+      fenIn.value = fenOf();
+      check();
+    }
+    fenIn.addEventListener('change', () => {
+      const r = Universe.checkSetup(fenIn.value, ChessCore.Chess);
+      if (r.error) { err.textContent = '⚠ ' + r.error; err.classList.remove('ok'); return; }
+      load(r.fen); side = { w: '', b: '' }; draw();
+    });
+    draw();
+    const m = CW.modal({
+      title: '♛ Custom army',
+      body: h('div', { class: 'ed' },
+        h('p', { class: 'muted small' }, 'Pick an army for each side, or tap a piece below and then tap squares to place it (tap again to remove). Custom-army games are always casual.'),
+        h('div', { class: 'ed-armies' }, selW, selB),
+        grid, pal,
+        h('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap', gap: '6px' } }, turnSeg,
+          btn('Clear', 'btn-sm', () => { for (const k in board) delete board[k]; board.e1 = 'K'; board.e8 = 'k'; castle = '-'; side = { w: 'lone', b: 'lone' }; draw(); }),
+          btn('Flip sides', 'btn-sm', () => { const nb = {}; for (const k in board) { const pc = board[k]; nb[k[0] + (9 - +k[1])] = pc === pc.toUpperCase() ? pc.toLowerCase() : pc.toUpperCase(); } load(fenOf()); for (const k in board) delete board[k]; Object.assign(board, nb); castle = castle.split('').map(ch => ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase()).sort().join(''); side = { w: side.b, b: side.w }; draw(); })),
+        h('details', { class: 'ed-adv' }, h('summary', null, 'FEN (advanced)'), fenIn),
+        err),
+      actions: [{ label: 'Standard start', onClick: () => onPick(null) }, { label: 'Use this army', cls: 'btn-primary', onClick: () => {
+        const r = check();
+        if (r.error) { CW.toast(r.error, 'bad'); return false; }
+        onPick(Universe.isStandard(r.fen) ? null : r.fen);
       } }],
     });
+    m.el.classList.add('modal-wide');
+  };
+  /** a short label for a custom start: "All queens vs Classic" or "Custom position" */
+  CW.armyLabel = function (fen) {
+    if (!fen) return 'Classic';
+    const rows = fen.split(' ')[0].split('/');
+    const match = (c, back, front) => Universe.ARMIES.find(a => { const r = Universe.armyFen(a.id, a.id).split(' ')[0].split('/'); return c === 'w' ? r[7] === back && r[6] === front : r[0] === back && r[1] === front; });
+    if (rows.slice(2, 6).every(r => r === '8')) {
+      const w = match('w', rows[7], rows[6]), b = match('b', rows[0], rows[1]);
+      if (w && b) return w.id === b.id ? w.name : w.name + ' vs ' + b.name;
+    }
+    return 'Custom position';
   };
   CW.customFenBtn = function (cur, onPick) {
-    return btn(cur ? '♟ Custom position ✓' : '♟ Custom position', 'btn-sm' + (cur ? ' btn-primary' : ''), () => { if (!CW.universe.has()) return CW.universe.upsell('Custom positions'); CW.customFenModal(cur, onPick); });
+    return btn(cur ? '♛ ' + CW.armyLabel(cur) + ' ✓' : '♛ Custom army', 'btn-sm' + (cur ? ' btn-primary' : ''), () => { if (!CW.universe.has()) return CW.universe.upsell('Custom armies'); CW.customFenModal(cur, onPick); });
   };
 
   function knightSvg() {
@@ -298,7 +401,7 @@
   });
 
   function challengeModal(tc0, rated0, friend) {
-    let tc = tc0, color = 'random', rated = rated0;
+    let tc = tc0, color = 'random', rated = rated0, fen = null;
     const body = h('div');
     let m;
     function render() {
@@ -312,9 +415,10 @@
       const cp = h('div', { class: 'color-pick' });
       [['white', '♔', 'White'], ['random', '⚄', 'Random'], ['black', '♚', 'Black']].forEach(([c, icon, l]) => cp.appendChild(h('button', { class: c === color ? 'on' : '', onclick: () => { color = c; render(); } }, icon, h('small', null, l))));
       body.appendChild(cp);
+      body.appendChild(h('div', { style: { marginTop: '10px' } }, CW.customFenBtn(fen, f => { fen = f; render(); })));
       if (!store.isGuest()) {
-        const sw = h('input', { type: 'checkbox' }); sw.checked = rated; sw.addEventListener('change', () => { rated = sw.checked; });
-        body.appendChild(h('label', { class: 'switch' }, h('span', null, 'Rated (your friend must be signed in)'), sw));
+        const sw = h('input', { type: 'checkbox' }); sw.checked = rated && !fen; sw.disabled = !!fen; sw.addEventListener('change', () => { rated = sw.checked; });
+        body.appendChild(h('label', { class: 'switch' }, h('span', null, 'Rated (your friend must be signed in)', fen ? h('div', { class: 'muted small' }, 'Custom armies are always casual') : null), sw));
       }
     }
     render();
@@ -322,7 +426,7 @@
       title: friend ? `Challenge ${friend}` : 'Challenge a friend', body,
       actions: [{ label: 'Cancel' }, {
         label: friend ? 'Send challenge' : 'Create link', cls: 'btn-primary', onClick: () => {
-          CW.online.ensure().then(() => friend ? CW.api.req('/api/friends/invite', { body: { username: friend, tc, color, rated } }) : CW.online.req('/api/challenge', { tc, color, rated }))
+          CW.online.ensure().then(() => friend ? CW.api.req('/api/friends/invite', { body: { username: friend, tc, color, rated: rated && !fen, fen } }) : CW.online.req('/api/challenge', { tc, color, rated: rated && !fen, fen }))
             .then(d => { if (friend) CW.toast(`Challenge sent to ${friend}`, 'good'); CW.go('#/join/' + d.code); }).catch(e => CW.toast(e.message, 'bad'));
         },
       }],
@@ -345,7 +449,7 @@
           const url = location.origin + location.pathname + '#/join/' + c.code;
           const input = h('input', { type: 'text', value: url, readonly: true, onclick: e => e.target.select() });
           card.appendChild(h('h2', null, 'Waiting for your friend…'));
-          card.appendChild(h('p', { class: 'muted' }, `${c.tc} · ${c.rated ? 'Rated' : 'Casual'} · You play ${c.color}`));
+          card.appendChild(h('p', { class: 'muted' }, `${c.tc} · ${c.rated ? 'Rated' : 'Casual'} · You play ${c.color}` + (c.fen ? ' · ♛ ' + CW.armyLabel(c.fen) : '')));
           card.appendChild(h('div', { class: 'copy-row' }, input, btn('Copy', '', () => CW.copy(url))));
           card.appendChild(h('div', { style: { height: '10px' } }));
           card.appendChild(h('div', { class: 'btn-row' }, btn('📤 Share link', 'btn-primary', () => CW.share(url, 'Play chess with me on Chess World!')), btn('Cancel', '', async () => { try { await CW.online.req('/api/challenge/' + c.code + '/cancel', {}); } catch (e) { /* ignore */ } CW.go('#/play'); })));
@@ -353,7 +457,7 @@
           card.appendChild(h('div', { class: 'searching' }, h('div', { class: 'spinner' })));
         } else {
           card.appendChild(h('h2', null, '⚔️ You have been challenged!'));
-          card.appendChild(h('p', null, h('b', null, c.creator), ` wants to play a ${c.rated ? 'rated' : 'casual'} ${c.tc} game.`));
+          card.appendChild(h('p', null, h('b', null, c.creator), ` wants to play a ${c.rated ? 'rated' : 'casual'} ${c.tc} game` + (c.fen ? ` with a custom army: ${CW.armyLabel(c.fen)}.` : '.')));
           if (c.rated && store.isGuest()) card.appendChild(h('div', { class: 'banner gold' }, 'This is a rated challenge — sign in to accept it as rated, otherwise it will be played casual.'));
           card.appendChild(h('div', { style: { height: '10px' } }));
           const accept = async () => {
@@ -652,6 +756,9 @@
         i.addEventListener('change', () => { store.setSetting(k, i.checked); if (k === 'sound' && i.checked) CW.sound.play('good'); });
         set.appendChild(h('label', { class: 'switch' }, h('span', null, l), i));
       });
+      const os = h('input', { type: 'checkbox' }); os.checked = s.othersSkins !== false;
+      os.addEventListener('change', () => store.setSetting('othersSkins', os.checked));
+      set.appendChild(h('label', { class: 'switch' }, h('span', null, '🌌 Show opponents\' Universe skins', h('div', { class: 'muted small' }, 'Universe members\' pieces appear in their animated skin')), os));
       const boardSel = h('select', { onchange: e => store.setSetting('board', e.target.value) }, Pieces.BOARDS.filter(b => !b.universe || CW.universe.has()).map(b => h('option', { value: b.id, selected: s.board === b.id }, b.name + (b.universe ? ' 🌌' : ''))));
       set.appendChild(h('label', { class: 'switch' }, h('span', null, '🟩 Board theme'), h('div', { style: { width: '160px' } }, boardSel)));
       view.appendChild(set);
@@ -663,7 +770,13 @@
       const kf = h('input', { type: 'checkbox', disabled: !uni }); kf.checked = uni && s.killFx !== false;
       kf.addEventListener('change', () => store.setSetting('killFx', kf.checked));
       uset.appendChild(h('label', { class: 'switch' }, h('span', null, '💥 Kill animations', h('span', { class: 'muted small' }, ' — captures fight back')), kf));
+      for (const [k, l, d] of [['trails', '🌠 Move trails', 'your moves leave a glowing streak'], ['celebrate', '🎆 Victory finisher', 'checkmates topple the king, wins end in fireworks']]) {
+        const i = h('input', { type: 'checkbox', disabled: !uni }); i.checked = uni && s[k] !== false;
+        i.addEventListener('change', () => store.setSetting(k, i.checked));
+        uset.appendChild(h('label', { class: 'switch' }, h('span', null, l, h('span', { class: 'muted small' }, ' — ' + d)), i));
+      }
       if (!uni) uset.appendChild(h('div', { class: 'btn-row' }, btn('What is Universe?', 'btn-sm btn-primary', () => CW.go('#/universe'))));
+      if (CW.universe.senpai()) uset.appendChild(h('div', { class: 'btn-row' }, btn('★ Senpai panel', 'btn-sm', () => CW.go('#/universe')), btn('🛡 Admin panel', 'btn-sm', () => CW.go('#/admin'))));
       view.appendChild(uset);
       view.appendChild(h('div', { class: 'card' }, h('h3', null, 'About'), h('p', { class: 'muted small' }, 'Chess World works on phones, tablets and computers. Add it to your home screen to use it like an app — it works offline for bots, pass & play, puzzles and classes.'),
         h('div', { class: 'btn-row' }, btn('Analysis board', '', () => CW.go('#/analysis')),
@@ -692,6 +805,8 @@
       const grid = h('div', { class: 'grid grid-3 uni-perks' });
       Universe.PERKS.forEach(p => grid.appendChild(h('div', { class: 'card uni-perk' }, h('div', { class: 'uni-pi' }, p.icon), h('h3', null, p.name), h('p', { class: 'muted small' }, p.desc))));
       view.appendChild(grid);
+      view.appendChild(h('div', { class: 'card uni-fair' }, h('h3', null, '⚖️ Never pay-to-win'),
+        h('p', { class: 'muted small', style: { margin: 0 } }, 'Universe is looks, fun and freedom only. It never changes ratings, matchmaking, bot strength, hints, analysis or anything else that helps you win. Custom-army games are always casual, and everyone can play every bot, puzzle, lesson and game mode for free.')));
       if (!on) {
         view.appendChild(h('div', { class: 'card uni-get' }, h('h2', null, 'How to get Universe'),
           store.isGuest()
@@ -715,7 +830,7 @@
         else members.slice().sort((a, b) => (b.since || 0) - (a.since || 0)).forEach(mb => list.appendChild(h('div', { class: 'row uni-member' },
           h('b', null, mb.username), h('span', { class: 'muted small' }, mb.since ? ' since ' + new Date(mb.since).toLocaleDateString() : ''), h('span', { class: 'spacer' }),
           btn('Remove', 'btn-sm btn-danger', async () => { if (await CW.confirm('Remove Universe?', `Take Universe away from ${mb.username}?`, 'Remove', 'btn-danger')) { name.value = mb.username; act(false); } }))));
-        view.appendChild(h('div', { class: 'card uni-admin' }, h('h2', null, '★ Senpai panel'),
+        view.appendChild(h('div', { class: 'card uni-admin' }, h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, '★ Senpai panel'), h('span', { class: 'spacer' }), btn('🛡 Admin panel', 'btn-sm', () => CW.go('#/admin'))),
           h('p', { class: 'muted small' }, 'Give Universe to a player by their username, or take it back.'),
           h('form', { class: 'copy-row', onsubmit: e => { e.preventDefault(); act(true); } }, name, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Give Universe')),
           h('h3', { style: { marginTop: '16px' } }, `Members${members ? ' (' + members.length + ')' : ''}`), list));
@@ -731,6 +846,87 @@
     const re = () => render();
     document.addEventListener('cw:auth', re); document.addEventListener('cw:profile', re);
     return () => { document.removeEventListener('cw:auth', re); document.removeEventListener('cw:profile', re); };
+  });
+
+  // ------------------------------------------------------------ ADMIN (senpai only): find accounts, ban, give Universe
+  CW.route('admin', view => {
+    let q = '', filter = 'all', data = null, busy = false, alive = true;
+    const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '🛡 Admin panel'), h('p', { class: 'muted' }, 'Senpai only. Find any account, ban or unban it, and give or take Universe.')));
+    const body = h('div');
+    view.append(head, body);
+    function render() {
+      body.innerHTML = '';
+      if (!CW.universe.senpai()) {
+        body.appendChild(h('div', { class: 'card' }, h('h2', null, 'Senpai only'), h('p', { class: 'muted' }, 'Sign in as senpai to use the admin panel.'), btn('Back home', 'btn-primary', () => CW.go('#/'))));
+        return;
+      }
+      const t = data ? data.totals : {};
+      body.appendChild(h('div', { class: 'grid grid-4 adm-totals' }, [['👥', 'Players', t.players], ['🟢', 'Online now', t.online], ['🌌', 'Universe', t.universe], ['⛔', 'Banned', t.banned]]
+        .map(([i, l, v]) => h('div', { class: 'card adm-stat' }, h('div', { class: 'adm-n' }, v == null ? '…' : String(v)), h('div', { class: 'muted small' }, i + ' ' + l)))));
+      const search = h('input', { type: 'search', placeholder: 'Search usernames…', value: q, maxlength: 20, autocapitalize: 'off', spellcheck: 'false' });
+      let deb = null;
+      search.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => { q = search.value.trim(); load(); }, 250); });
+      const seg = h('div', { class: 'seg' });
+      [['all', 'Everyone'], ['universe', '🌌 Universe'], ['banned', '⛔ Banned']].forEach(([v, l]) => seg.appendChild(h('button', { class: filter === v ? 'on' : '', onclick: () => { filter = v; load(); } }, l)));
+      const card = h('div', { class: 'card' }, h('div', { class: 'row adm-bar' }, search, seg));
+      const list = h('div', { class: 'adm-list' });
+      if (!data) list.appendChild(h('p', { class: 'muted' }, 'Loading…'));
+      else if (!data.users.length) list.appendChild(h('p', { class: 'muted' }, q ? `No accounts match "${q}".` : 'Nobody here yet.'));
+      else data.users.forEach(u => list.appendChild(row(u)));
+      card.appendChild(list);
+      body.appendChild(card);
+      if (document.activeElement === document.body && q) { search.focus(); search.setSelectionRange(q.length, q.length); }
+    }
+    function row(u) {
+      const status = u.banned ? h('span', { class: 'badge red' }, '⛔ Banned') : null;
+      const info = h('div', { class: 'adm-info' },
+        h('div', null, h('b', null, u.username), CW.nameTags(u.tags), ' ', status),
+        h('div', { class: 'muted small' }, `Online ${u.ratings.online} · Bots ${u.ratings.bots} · Puzzles ${u.ratings.puzzles} · ${u.games} games` + (u.created ? ' · joined ' + new Date(u.created).toLocaleDateString() : '')),
+        u.banned ? h('div', { class: 'small adm-reason' }, 'Reason: ' + (u.banned.reason || '(none given)') + ' · ' + new Date(u.banned.at).toLocaleDateString()) : null);
+      const acts = h('div', { class: 'adm-acts' });
+      if (!u.senpai) {
+        acts.appendChild(u.universe
+          ? btn('Remove Universe', 'btn-sm', () => grant(u, false))
+          : btn('🌌 Give Universe', 'btn-sm', () => grant(u, true)));
+        acts.appendChild(u.banned ? btn('Unban', 'btn-sm btn-primary', () => ban(u, false)) : btn('⛔ Ban', 'btn-sm btn-danger', () => banModal(u)));
+      } else acts.appendChild(h('span', { class: 'muted small' }, 'That\'s you'));
+      return h('div', { class: 'adm-row' + (u.banned ? ' banned' : '') }, info, acts);
+    }
+    function banModal(u) {
+      const reason = h('input', { type: 'text', maxlength: 200, placeholder: 'Reason (shown to the player)' });
+      CW.modal({
+        title: `Ban ${u.username}?`,
+        body: h('div', null, h('p', null, 'They are signed out everywhere, can\'t sign in, can\'t play online and disappear from the leaderboard. You can unban them any time.'),
+          h('div', { class: 'chips', style: { margin: '8px 0' } }, ['Cheating', 'Abusive chat', 'Offensive username', 'Spam'].map(r => h('button', { class: 'chip', onclick: () => { reason.value = r; } }, r))), reason),
+        actions: [{ label: 'Cancel' }, { label: 'Ban', cls: 'btn-danger', onClick: () => { ban(u, true, reason.value); } }],
+      });
+    }
+    async function ban(u, on, reason) {
+      if (busy) return; busy = true;
+      try { await CW.api.req('/api/admin/ban', { body: { username: u.username, on, reason } }); CW.toast(on ? `${u.username} is banned` : `${u.username} is unbanned`, 'good'); }
+      catch (e) { CW.toast(e.message, 'bad'); }
+      busy = false; load();
+    }
+    async function grant(u, on) {
+      if (busy) return; busy = true;
+      try { await CW.api.req('/api/universe/grant', { body: { username: u.username, on } }); CW.toast(on ? `${u.username} now has Universe` : `${u.username} no longer has Universe`, 'good'); }
+      catch (e) { CW.toast(e.message, 'bad'); }
+      busy = false; load();
+    }
+    async function load() {
+      if (!CW.universe.senpai()) return render();
+      const want = q + '|' + filter;
+      try {
+        const d = await CW.api.req('/api/admin/users?q=' + encodeURIComponent(q) + '&filter=' + filter);
+        if (!alive || want !== q + '|' + filter) return;
+        data = d;
+      } catch (e) { if (alive) CW.toast(e.message, 'bad'); }
+      if (alive) render();
+    }
+    render(); load();
+    const re = () => load();
+    document.addEventListener('cw:auth', re);
+    return () => { alive = false; document.removeEventListener('cw:auth', re); };
   });
 
   // ------------------------------------------------------------ AUTH MODAL

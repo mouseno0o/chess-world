@@ -154,8 +154,44 @@ function stream(token) {
     ok(last && last.free && last.text === 'gl hf <b>!</b>', 'Universe free chat (cleaned, shown as text)');
     ok([gv.white, gv.black].some(p => p.tags && p.tags.includes('universe')), 'game shows the Universe tag');
     await api(`/api/game/${gid}/resign`, {}, a.token);
+    // custom armies: all queens vs a classic army, always casual; rematches keep the army
+    const U = require('../public/js/universe.js');
+    const qfen = U.armyFen('queens', 'classic');
+    const plainArmy = await api('/api/challenge', { tc: '5+0', fen: qfen }, b.token);
+    ok(plainArmy.status === 403, 'custom armies need Universe');
+    const bad = await api('/api/challenge', { tc: '5+0', fen: '4k3/8/8/8/8/8/8/4K2K w - - 0 1' }, a.token);
+    ok(bad.status === 400, 'a broken army is refused');
+    const ar = await api('/api/challenge', { tc: '5+0', fen: qfen, rated: true }, a.token);
+    const arv = await api('/api/challenge/' + ar.code, null, b.token);
+    ok(arv.fen === qfen && arv.rated === false, 'army challenge shows its position and is casual');
+    const ag = await api(`/api/challenge/${ar.code}/accept`, {}, b.token);
+    ok(ag.game && ag.game.startFen === qfen && ag.game.fen === qfen && !ag.game.rated, 'army game starts from the custom position');
+    const wTok = ag.game.you === 'w' ? b.token : a.token;
+    await api(`/api/game/${ag.game.id}/move`, { uci: 'a2a5' }, wTok);
+    const mvg = (await api('/api/game/' + ag.game.id, null, wTok)).game;
+    ok(mvg && mvg.moves.length === 1 && mvg.startFen === qfen, 'a queen moves like a queen from the custom start');
+    await api(`/api/game/${ag.game.id}/resign`, {}, wTok);
+    // Universe skins are shown to others (tag skin:<id>)
+    await api('/api/progress', { ratingEpoch: 2, progress: { settings: { skin: 'nebula' } } }, a.token);
+    ok((await api('/api/user/alice')).user.tags.includes('skin:nebula'), 'a Universe member\'s animated skin is public');
     const rv = await api('/api/universe/grant', { username: 'alice', on: false }, sp.token);
     ok(rv.universe === false, 'senpai can take Universe back');
+    ok(!(await api('/api/user/alice')).user.tags.includes('skin:nebula'), 'without Universe the skin is private again');
+    // admin panel: senpai bans and unbans accounts
+    const vic = await api('/api/register', { username: 'Troll', password: 'secret7' });
+    ok((await api('/api/admin/users', null, a.token)).status === 403, 'only senpai sees the admin panel');
+    const found = await api('/api/admin/users?q=trol', null, sp.token);
+    ok(found.users && found.users[0].username === 'Troll' && found.totals.players >= 4, 'admin search finds accounts');
+    ok((await api('/api/admin/ban', { username: 'troll' }, a.token)).status === 403, 'only senpai can ban');
+    ok((await api('/api/admin/ban', { username: 'mouseno0o' }, sp.token)).status === 400, 'senpai cannot be banned');
+    const bn = await api('/api/admin/ban', { username: 'troll', reason: 'Spam' }, sp.token);
+    ok(bn.user && bn.user.banned && bn.user.banned.reason === 'Spam', 'senpai bans an account');
+    const after = await api('/api/me', null, vic.token);
+    ok(after.status === 403 && after.banned && /Spam/.test(after.error), 'a banned account is locked out');
+    ok((await api('/api/login', { username: 'Troll', password: 'secret7' })).status === 403, 'a banned account cannot sign in');
+    ok((await api('/api/admin/users?filter=banned', null, sp.token)).users.some(u => u.username === 'Troll'), 'banned filter lists them');
+    await api('/api/admin/ban', { username: 'troll', on: false }, sp.token);
+    ok(!!(await api('/api/login', { username: 'Troll', password: 'secret7' })).token, 'unbanned accounts can sign in again');
   }
 
   // World Conquest rooms

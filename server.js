@@ -91,7 +91,7 @@ function publicUser(u) {
   };
 }
 function profileCard(u) {
-  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10), tags: Universe.tagsOf(u) };
+  return { username: u.username, created: u.created, ratings: u.ratings, peaks: u.peaks, games: u.games, puzzlesSolved: u.puzzlesSolved, recent: (u.recent || []).slice(0, 10), tags: Universe.tagsOf(u), banned: !!u.banned };
 }
 
 // ---------------------------------------------------------------- friends
@@ -157,11 +157,26 @@ const QUICK_CHAT = ['Hello!', 'Good luck!', 'Have fun!', 'Nice move!', 'Oops!', 
 const games = new Map();
 let seeks = []; // {id, tc, rated, rating, name, at}
 const challenges = new Map();
+/** a custom starting army/position (Universe perk) or null for the standard start; throws a 403 error */
+function customFen(sess, fen) {
+  if (!fen || Universe.isStandard(fen)) return null;
+  if (!Universe.hasUniverse(sess.user)) throw Object.assign(new Error('Custom armies are a Universe perk'), { status: 403 });
+  const r = Universe.checkSetup(fen, Chess);
+  if (r.error) throw Object.assign(new Error(r.error), { status: 400 });
+  return Universe.isStandard(r.fen) ? null : r.fen;
+}
+function bannedMsg(u) { return 'This account has been banned' + (u.banned && u.banned.reason ? ': ' + u.banned.reason : '.'); }
+/** what the admin panel shows about an account */
+function adminView(u) {
+  return { username: u.username, created: u.created || null, ratings: u.ratings, games: totalGames(u.games.online) + totalGames(u.games.bots), puzzles: u.puzzlesSolved || 0,
+    universe: Universe.hasUniverse(u), senpai: Universe.isSenpai(u.username), banned: u.banned || null, tags: Universe.tagsOf(u) };
+}
 function makeChallenge(sess, b) {
   const tc = Universe.parseTc(b.tc, TIME_CONTROLS, Universe.hasUniverse(sess.user)) ? String(b.tc) : '10+0';
   let code;
   do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || challenges.has(code));
-  challenges.set(code, { code, creator: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now() });
+  const fen = customFen(sess, b.fen);
+  challenges.set(code, { code, creator: playerInfo(sess), tc, fen, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user) && !fen, at: Date.now() });
   return code;
 }
 // Player-hosted matches: the server only passes WebRTC connection details between the two browsers.
@@ -178,6 +193,7 @@ function checkHostedReport(b) {
   if (!uw || !ub) return { error: 'Both players need Chess World accounts' };
   if (uw === ub) return { error: 'You cannot play a rated game against yourself' };
   if (!Array.isArray(b.moves) || b.moves.length < 2 || b.moves.length > 1000) return { error: 'Too few moves for a rated game' };
+  if (b.fen && !Universe.isStandard(b.fen)) return { error: 'Custom-army games are casual' };
   const chess = new Chess();
   for (const u of b.moves) if (typeof u !== 'string' || u.length > 5 || !chess.move(u)) return { error: 'The game contains an illegal move' };
   const o = chess.outcome();
@@ -217,15 +233,15 @@ function playerInfo(sess, tcKey) {
   return { id: sess.id, name: sess.name, guest: !!sess.guest, rating: sess.user ? sess.user.ratings.online : null, userKey: sess.user ? sess.user.key : null, tags: sess.user ? Universe.tagsOf(sess.user) : [] };
 }
 
-function createGame(a, b, tc, rated, colorPref) {
+function createGame(a, b, tc, rated, colorPref, fen) {
   let white = a, black = b;
   if (colorPref === 'black' || (colorPref !== 'white' && Math.random() < 0.5)) { white = b; black = a; }
   const [mins, inc] = Universe.parseTc(tc, TIME_CONTROLS, true);
   const g = {
     id: crypto.randomBytes(6).toString('hex'),
     white, black, tc, base: mins * 60000, inc: inc * 1000,
-    rated: !!(rated && white.userKey && black.userKey),
-    chess: new Chess(), moves: [], clocks: { w: mins * 60000, b: mins * 60000 },
+    rated: !!(rated && white.userKey && black.userKey) && !fen, startFen: fen || null,
+    chess: new Chess(fen || undefined), moves: [], clocks: { w: mins * 60000, b: mins * 60000 },
     lastMoveAt: Date.now(), created: Date.now(), status: 'active',
     result: null, reason: null, drawOffer: null, ratingChange: null, chat: [], rematch: { w: false, b: false },
   };
@@ -242,7 +258,7 @@ function colorOf(g, id) { return g.white.id === id ? 'w' : g.black.id === id ? '
 function view(g, forId) {
   const now = Date.now();
   return {
-    id: g.id, tc: g.tc, rated: g.rated,
+    id: g.id, tc: g.tc, rated: g.rated, startFen: g.startFen || null,
     white: { name: g.white.name, rating: g.white.rating, guest: g.white.guest, tags: g.white.tags || [] },
     black: { name: g.black.name, rating: g.black.rating, guest: g.black.guest, tags: g.black.tags || [] },
     moves: g.moves, fen: g.chess.fen(), turn: g.chess.turnColor(),
@@ -441,6 +457,8 @@ async function api(req, res, url) {
   const sess = sessionFrom(req, url);
 
   if (p === '/api/health') return json(res, 200, { ok: true, name: 'Chess World', version: 1 });
+  // a banned account can do nothing but sign out
+  if (sess && sess.user && sess.user.banned && p !== '/api/logout') return json(res, 403, { error: bannedMsg(sess.user), banned: true });
   if (p === '/api/stats') return json(res, 200, liveStats());
 
   if (p === '/api/register' && m === 'POST') {
@@ -468,6 +486,7 @@ async function api(req, res, url) {
     if (!u) return json(res, 401, { error: 'Wrong username or password' });
     const h = crypto.scryptSync(pw, u.salt, 64);
     if (!crypto.timingSafeEqual(h, Buffer.from(u.hash, 'hex'))) return json(res, 401, { error: 'Wrong username or password' });
+    if (u.banned) return json(res, 403, { error: bannedMsg(u), banned: true });
     const t = token();
     db.sessions[t] = { user: u.key, created: Date.now() };
     save();
@@ -485,7 +504,7 @@ async function api(req, res, url) {
   }
   if (p === '/api/leaderboard') {
     const type = ['online', 'bots', 'puzzles'].includes(url.searchParams.get('type')) ? url.searchParams.get('type') : 'online';
-    const list = Object.values(db.users).filter(u => type === 'puzzles' ? u.puzzlesSolved > 0 : totalGames(u.games[type]) > 0)
+    const list = Object.values(db.users).filter(u => !u.banned).filter(u => type === 'puzzles' ? u.puzzlesSolved > 0 : totalGames(u.games[type]) > 0)
       .sort((a, b) => b.ratings[type] - a.ratings[type]).slice(0, 100)
       .map(u => ({ username: u.username, rating: u.ratings[type], peak: u.peaks[type], games: type === 'puzzles' ? u.puzzlesSolved : totalGames(u.games[type]), tags: Universe.tagsOf(u) }));
     return json(res, 200, { type, entries: list });
@@ -511,6 +530,31 @@ async function api(req, res, url) {
   if (!sess) return json(res, 401, { error: 'Please sign in or continue as guest' });
 
   if (p === '/api/me') return sess.user ? json(res, 200, { user: publicUser(sess.user) }) : json(res, 200, { guest: { name: sess.name } });
+  // ---- senpai's admin panel: find accounts, ban and unban them
+  if (p === '/api/admin/users') {
+    if (!sess || !sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 20);
+    const all = Object.values(db.users);
+    const filter = url.searchParams.get('filter');
+    const hits = all.filter(u => (!q || u.key.includes(q)) && (filter !== 'banned' || u.banned) && (filter !== 'universe' || (u.universe && u.universe.on)))
+      .sort((a, b) => (q ? (a.key === q ? -1 : b.key === q ? 1 : 0) : 0) || (b.created || 0) - (a.created || 0)).slice(0, 50).map(adminView);
+    return json(res, 200, { users: hits, totals: { players: all.length, banned: all.filter(u => u.banned).length, universe: all.filter(u => u.universe && u.universe.on).length, online: onlineCount() } });
+  }
+  if (p === '/api/admin/ban' && m === 'POST') {
+    if (!sess || !sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
+    const b = await readBody(req);
+    const u = db.users[String(b.username || '').trim().toLowerCase()];
+    if (!u) return json(res, 404, { error: 'No player with that username' });
+    if (Universe.isSenpai(u.username)) return json(res, 400, { error: 'Senpai cannot be banned' });
+    if (b.on === false) delete u.banned;
+    else {
+      u.banned = { reason: String(b.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200), at: Date.now() };
+      seeks = seeks.filter(x => x.id !== 'u:' + u.key);
+      send('u:' + u.key, 'banned', { reason: u.banned.reason });
+    }
+    save();
+    return json(res, 200, { user: adminView(u) });
+  }
   // ---- senpai (the site owner) gives and takes Universe
   if (p === '/api/universe/members') {
     if (!sess.user || !Universe.isSenpai(sess.user.username)) return json(res, 403, { error: 'Only senpai can do that' });
@@ -610,7 +654,7 @@ async function api(req, res, url) {
   if (cm) {
     const c = challenges.get(cm[1].toUpperCase());
     if (!c) return json(res, 404, { error: 'This challenge has expired or was already accepted' });
-    if (!cm[3]) return json(res, 200, { code: c.code, tc: c.tc, color: c.color, rated: c.rated, creator: c.creator.name, mine: c.creator.id === sess.id });
+    if (!cm[3]) return json(res, 200, { code: c.code, tc: c.tc, fen: c.fen || null, color: c.color, rated: c.rated, creator: c.creator.name, mine: c.creator.id === sess.id });
     if (cm[3] === 'cancel') {
       if (c.creator.id !== sess.id) return json(res, 403, { error: 'Not your challenge' });
       challenges.delete(c.code);
@@ -621,7 +665,7 @@ async function api(req, res, url) {
     if (x.gameId && games.get(x.gameId) && games.get(x.gameId).status === 'active') return json(res, 409, { error: 'You are already in a game' });
     challenges.delete(c.code);
     const pref = c.color === 'random' ? 'random' : c.color;
-    const g = createGame(c.creator, playerInfo(sess), c.tc, c.rated && !!sess.user, pref);
+    const g = createGame(c.creator, playerInfo(sess), c.tc, c.rated && !!sess.user, pref, c.fen);
     return json(res, 200, { game: view(g, sess.id) });
   }
 
@@ -632,7 +676,8 @@ async function api(req, res, url) {
     const tc = Universe.parseTc(b.tc, TIME_CONTROLS, Universe.hasUniverse(sess.user)) ? String(b.tc) : '10+0';
     let code;
     do { code = crypto.randomBytes(4).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase(); } while (code.length < 5 || rooms.has(code) || challenges.has(code));
-    rooms.set(code, { code, host: playerInfo(sess), tc, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user), at: Date.now(), guest: null, offer: null, answer: null });
+    const fen = customFen(sess, b.fen);
+    rooms.set(code, { code, host: playerInfo(sess), tc, fen, color: ['white', 'black'].includes(b.color) ? b.color : 'random', rated: !!(b.rated && sess.user) && !fen, at: Date.now(), guest: null, offer: null, answer: null });
     return json(res, 200, { code });
   }
   const rm = /^\/api\/room\/([A-Za-z0-9]{1,12})(\/(join|answer|reset|cancel))?$/.exec(p);
@@ -641,9 +686,9 @@ async function api(req, res, url) {
     if (!r || Date.now() - r.at > 3600e3) return json(res, 404, { error: 'This match has ended or the link has expired' });
     const mine = r.host.id === sess.id, action = rm[3];
     if (!action) {
-      if (mine) return json(res, 200, { code: r.code, tc: r.tc, color: r.color, rated: r.rated, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
+      if (mine) return json(res, 200, { code: r.code, tc: r.tc, fen: r.fen || null, color: r.color, rated: r.rated, mine: true, guest: r.guest ? { name: r.guest.name, rating: r.guest.rating } : null, offer: r.offer, answer: r.answer });
       const me = r.guest && r.guest.id === sess.id;
-      return json(res, 200, { code: r.code, tc: r.tc, color: r.color, rated: r.rated, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
+      return json(res, 200, { code: r.code, tc: r.tc, fen: r.fen || null, color: r.color, rated: r.rated, mine: false, host: r.host.name, hostRating: r.host.rating, taken: !!r.guest && !me, answer: me ? r.answer : null });
     }
     if (m !== 'POST') return json(res, 405, { error: 'POST required' });
     const b = await readBody(req);
@@ -741,13 +786,18 @@ async function api(req, res, url) {
     if (action === 'chat') {
       // Universe members may type their own message; everyone else picks a quick-chat phrase
       let text = QUICK_CHAT[num(b.i, 0, QUICK_CHAT.length - 1, 0)], free = false;
-      if (b.text != null) {
+      let emote = false;
+      if (b.emote != null) {
+        if (!Universe.hasUniverse(sess.user)) return json(res, 403, { error: 'Emotes are a Universe perk' });
+        if (limited(req, 'chat', 40, 60e3)) return json(res, 429, { error: 'Slow down a little' });
+        text = Universe.EMOTES[num(b.emote, 0, Universe.EMOTES.length - 1, 0)]; emote = true;
+      } else if (b.text != null) {
         if (!Universe.hasUniverse(sess.user)) return json(res, 403, { error: 'Free chat is a Universe perk' });
         if (limited(req, 'chat', 40, 60e3)) return json(res, 429, { error: 'Slow down a little' });
         text = Universe.cleanChat(b.text); free = true;
         if (!text) return json(res, 400, { error: 'Empty message' });
       }
-      if (g.chat.length < 200) g.chat.push({ from: color, text, free, at: Date.now() });
+      if (g.chat.length < 200) g.chat.push(emote ? { from: color, text, emote: true, at: Date.now() } : { from: color, text, free, at: Date.now() });
       broadcast(g);
       return json(res, 200, { ok: true });
     }
@@ -759,7 +809,7 @@ async function api(req, res, url) {
         const busy = [g.white, g.black].some(pl => { const x = idents.get(pl.id); return x && x.gameId && games.get(x.gameId) && games.get(x.gameId).status === 'active'; });
         if (busy) return json(res, 409, { error: 'Your opponent already started another game' });
         const refresh = pl => { const u = pl.userKey && db.users[pl.userKey]; return Object.assign({}, pl, { rating: u ? u.ratings.online : pl.rating }); };
-        const ng = createGame(refresh(g.black), refresh(g.white), g.tc, g.rated, 'white');
+        const ng = createGame(refresh(g.black), refresh(g.white), g.tc, g.rated, 'white', g.startFen);
         g.nextGameId = ng.id;
       }
       broadcast(g);
@@ -822,7 +872,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (url.pathname.startsWith('/api/')) {
     try { await api(req, res, url); }
-    catch (e) { if (!res.headersSent) json(res, 400, { error: e.message || 'Bad request' }); }
+    catch (e) { if (!res.headersSent) json(res, e.status || 400, { error: e.message || 'Bad request' }); }
     return;
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }

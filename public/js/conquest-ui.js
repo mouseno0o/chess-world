@@ -1186,7 +1186,7 @@
       title: 'How to play World Conquest',
       body: h('div', { class: 'cq-rules' },
         h('p', null, `Conquer all ${Q.N} territories on 6 continents to win.`),
-        h('p', null, h('b', null, 'Setup. '), 'Everyone starts with the same number of armies: 40 with 2 players, 35 with 3, 30 with 4, 25 with 5, 20 with 6. The territories are dealt out at random with one army on each, then you take turns placing the rest, up to 3 at a time.'),
+        h('p', null, h('b', null, 'Setup. '), 'The territories are dealt out at random with one army on each. There is nothing else to place: the first player\'s turn starts straight away.'),
         h('p', null, h('b', null, '1. Reinforce. '), 'Get armies equal to your territories ÷ 3 (at least 3), plus a bonus for every whole continent you hold. Trade 3 cards (three of a kind, one of each, or any with a wild) for 4, 6, 8, 10, 12, 15, then 5 more each time; +2 extra on a traded territory you own. Holding 5+ cards, you must trade.'),
         h('p', null, h('b', null, '2. Attack. '), 'From a territory with 2+ armies, attack a bordering enemy. You roll up to 3 dice (one fewer than your armies there), the defender up to 2. Highest dice are compared in pairs; ties go to the defender. Win the territory and move in at least as many armies as dice you rolled. Dashed lines are sea routes.'),
         h('p', null, h('b', null, '3. Fortify. '), 'Once per turn, move armies between two of your territories that are linked by a chain of your own territories (sea routes count). Leave at least 1 behind.'),
@@ -1326,7 +1326,7 @@
         h('h3', null, `Waiting for players (${room.seats.length}/${room.max})`),
         room.seats.map((st, i) => h('div', { class: 'cq-pl' }, h('span', { class: 'cq-dot', style: { background: pcolor(i) } }), h('span', null, st.name, i === 0 ? h('span', { class: 'muted small' }, ' · host') : null, i === room.me ? h('span', { class: 'muted small' }, ' · you') : null))),
         room.bots ? h('p', { class: 'muted small' }, `Empty seats will be filled with ${room.bots} bots when the game starts.`) : null,
-        h('p', { class: 'muted small' }, room.deal === 'claim' ? 'Classic start: players take turns claiming territories.' : 'Territories are dealt out at random.'),
+        h('p', { class: 'muted small' }, room.deal === 'claim' ? 'Classic start: players take turns claiming territories.' : 'Territories are dealt out at random, one army on each, and play starts right away.'),
         h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, h('code', { class: 'cq-code' }, code),
           btn('Copy invite link', 'btn-sm', () => CW.copy(link)), btn('Share', 'btn-sm', () => CW.share(link, 'Join my World Conquest game'))),
         isHost ? btn(room.seats.length + (room.bots ? room.max - room.seats.length : 0) >= 2 ? 'Start game' : 'Need 2+ players', 'btn-primary', async () => {

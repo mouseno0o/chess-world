@@ -166,10 +166,10 @@
   // ------------------------------------------------------------ the game, run by the host's browser
   // Same rules and the same game picture as the server (server.js), so the game screen works unchanged.
   class HostMatch {
-    constructor(tc, colorPref, host, guest, onChange, rated) {
-      this.tc = tc; this.host = host; this.guest = guest; this.onChange = onChange;
-      // rated only when both players are signed in, with different accounts
-      this.rated = !!(rated && host.account && guest.account && host.account.toLowerCase() !== guest.account.toLowerCase());
+    constructor(tc, colorPref, host, guest, onChange, rated, fen) {
+      this.tc = tc; this.host = host; this.guest = guest; this.onChange = onChange; this.fen = fen || null;
+      // rated only when both players are signed in, with different accounts (custom armies are casual)
+      this.rated = !this.fen && !!(rated && host.account && guest.account && host.account.toLowerCase() !== guest.account.toLowerCase());
       this.newGame(colorPref === 'white' ? true : colorPref === 'black' ? false : Math.random() < 0.5);
     }
     newGame(hostWhite) {
@@ -178,7 +178,7 @@
       const G = { who: 'guest', name: this.guest.name, rating: this.guest.rating, account: this.guest.account || null };
       this.g = {
         id: randId(), white: hostWhite ? H : G, black: hostWhite ? G : H, tc: this.tc, inc: inc * 1000,
-        chess: new Chess(), moves: [], clocks: { w: mins * 60000, b: mins * 60000 }, lastMoveAt: Date.now(),
+        chess: new Chess(this.fen || undefined), moves: [], clocks: { w: mins * 60000, b: mins * 60000 }, lastMoveAt: Date.now(),
         status: 'active', result: null, reason: null, drawOffer: null, chat: [], rematch: { w: false, b: false }, lastChat: { w: 0, b: 0 },
       };
     }
@@ -186,7 +186,7 @@
     view(who) {
       const g = this.g, now = Date.now();
       return {
-        id: g.id, tc: g.tc, rated: this.rated, hosted: true, host: this.colorOf('host'), accounts: { w: g.white.account, b: g.black.account },
+        id: g.id, tc: g.tc, rated: this.rated, startFen: this.fen, hosted: true, host: this.colorOf('host'), accounts: { w: g.white.account, b: g.black.account },
         white: { name: g.white.name, rating: g.white.rating }, black: { name: g.black.name, rating: g.black.rating },
         moves: g.moves.slice(), fen: g.chess.fen(), turn: g.chess.turnColor(),
         status: g.status, result: g.result, reason: g.reason, drawOffer: g.drawOffer, ratingChange: null,
@@ -288,7 +288,7 @@
       this.peer = null; this.match = null; this.state = null;
       this.conn = 'connecting'; this.lastSeen = 0; this.lostAt = 0; this.closed = false;
       this.listeners = new Set(); this.gameSubs = new Set();
-      this.rated = !!o.rated; this.reported = new Set(); this.rc = {}; this.rstat = {};
+      this.fen = o.fen || null; this.rated = !!o.rated && !this.fen; this.reported = new Set(); this.rc = {}; this.rstat = {};
       this.timer = setInterval(() => this.tick(), 250);
       this.pingAt = 0;
     }
@@ -320,7 +320,7 @@
         this.opp = { name: cleanName(msg.name), rating: cleanRating(msg.rating), account: cleanAccount(msg.account) };
         if (this.role === 'host') {
           if (first) {
-            this.match = new HostMatch(this.tc, this.color, this.me, this.opp, () => this.publish(), this.rated);
+            this.match = new HostMatch(this.tc, this.color, this.me, this.opp, () => this.publish(), this.rated, this.fen);
             this.set('playing');
           }
           this.publish();
@@ -331,6 +331,7 @@
         const err = this.match.act('guest', String(msg.a || ''), msg.b, msg.id);
         if (err) this.peer.send({ t: 'err', msg: err, s: this.match.view('guest') });
       } else if (this.role === 'guest' && msg.t === 'state' && msg.s && typeof msg.s === 'object') {
+        if (msg.s.startFen) { const r = Universe.checkSetup(msg.s.startFen, Chess); if (r.error) return this.fail('The host sent a broken starting position.'); msg.s.startFen = r.fen; }
         this.state = msg.s;
         if (this.phase !== 'playing') this.set('playing');
         this.gameEmit(this.view());
@@ -361,7 +362,25 @@
       });
       hosted.submit({ id, white: v.accounts.w, black: v.accounts.b, tc: v.tc, moves: v.moves, result: v.result, reason: v.reason });
     }
-    decorate(v) { return v && this.rc[v.id] ? Object.assign({}, v, { ratingChange: this.rc[v.id] }) : v; }
+    decorate(v) {
+      if (!v) return v;
+      const out = Object.assign({}, v, this.rc[v.id] ? { ratingChange: this.rc[v.id] } : null);
+      // name tags (and a Universe member's animated skin) come from the server, never from the other browser
+      if (v.accounts) {
+        for (const c of ['w', 'b']) {
+          const acct = v.accounts[c];
+          if (!acct) continue;
+          if (!this.tagCache) this.tagCache = {};
+          if (this.tagCache[acct] === undefined) {
+            this.tagCache[acct] = null;
+            CW.api.req('/api/user/' + encodeURIComponent(acct)).then(d => { this.tagCache[acct] = (d.user && d.user.tags) || []; if (!this.closed) this.gameEmit(this.view()); }).catch(() => { this.tagCache[acct] = []; });
+          }
+          const key = c === 'w' ? 'white' : 'black';
+          if (this.tagCache[acct]) out[key] = Object.assign({}, v[key], { tags: this.tagCache[acct] });
+        }
+      }
+      return out;
+    }
     publish() {
       if (!this.match) return;
       const hv = this.match.view('host');
@@ -451,7 +470,7 @@
     async hostViaServer() {
       try {
         await CW.online.ensure();
-        const d = await CW.online.req('/api/room', { tc: this.tc, color: this.color, rated: this.rated });
+        const d = await CW.online.req('/api/room', { tc: this.tc, color: this.color, rated: this.rated, fen: this.fen });
         this.code = d.code;
         this.set('waiting');
         this.pollRoom();
@@ -496,7 +515,7 @@
         const r = await CW.online.req('/api/room/' + this.code);
         if (r.mine) return this.fail('This is your own match. Send the link to a friend.');
         if (r.taken) return this.fail('Someone else already joined this match.');
-        this.info = { host: cleanName(r.host), hostRating: cleanRating(r.hostRating), tc: r.tc, color: r.color, rated: !!r.rated };
+        this.info = { host: cleanName(r.host), hostRating: cleanRating(r.hostRating), tc: r.tc, color: r.color, rated: !!r.rated, fen: r.fen || null };
         this.tc = r.tc;
         this.set('preview');
       } catch (e) { this.fail(e.message); }
@@ -529,7 +548,7 @@
       try {
         const p = this.newPeer();
         const offer = await p.makeOffer();
-        this.invite = await pack({ t: 'i', v: 1, s: offer, tc: this.tc, color: this.color, rated: this.rated, n: this.me.name, r: this.me.rating });
+        this.invite = await pack({ t: 'i', v: 1, s: offer, tc: this.tc, color: this.color, rated: this.rated, f: this.fen || undefined, n: this.me.name, r: this.me.rating });
         this.set('invite');
       } catch (e) { this.fail(e.message); }
     }
@@ -551,7 +570,9 @@
         if (!TCS().includes(d.tc) && !Universe.parseTc(d.tc, null, true)) throw new Error('This invite has an unknown time control.');
         this.inviteSdp = d.s;
         this.tc = d.tc;
-        this.info = { host: cleanName(d.n), hostRating: cleanRating(d.r), tc: d.tc, color: ['white', 'black'].includes(d.color) ? d.color : 'random', rated: d.rated === true };
+        const f = d.f ? Universe.checkSetup(d.f, Chess) : null;
+        if (f && f.error) throw new Error('This invite has a broken starting position.');
+        this.info = { host: cleanName(d.n), hostRating: cleanRating(d.r), tc: d.tc, color: ['white', 'black'].includes(d.color) ? d.color : 'random', rated: d.rated === true && !f, fen: f ? f.fen : null };
         this.set('preview');
       } catch (e) { this.fail(e.message); }
     }
@@ -620,8 +641,8 @@
   function lobby(S) {
     const cancel = btn('Cancel', '', () => { S.close(); CW.go('#/play'); });
     const head = S.role === 'host'
-      ? h('p', { class: 'muted' }, `${S.tc} · You play ${colorWord(S.color)} · ${ratedWord(S.rated)}`)
-      : S.info ? h('p', { class: 'muted' }, `${S.info.tc} · You play ${colorWord(S.info.color, true)} · ${ratedWord(S.info.rated && store.session)}`) : null;
+      ? h('p', { class: 'muted' }, `${S.tc} · You play ${colorWord(S.color)} · ${ratedWord(S.rated)}` + (S.fen ? ' · ♛ ' + CW.armyLabel(S.fen) : ''))
+      : S.info ? h('p', { class: 'muted' }, `${S.info.tc} · You play ${colorWord(S.info.color, true)} · ${ratedWord(S.info.rated && store.session)}` + (S.info.fen ? ' · ♛ ' + CW.armyLabel(S.info.fen) : '')) : null;
     switch (S.phase) {
       case 'starting':
         return card(h('h2', null, S.role === 'host' ? 'Setting up your match…' : 'Joining…'), spinner(S.role === 'host' ? 'Preparing the connection' : 'Waiting for the host to start the game'));
@@ -657,7 +678,7 @@
           : h('div', { class: 'banner gold', style: { margin: '0 0 12px' } }, 'This is a rated match, but you are not signed in, so it will be played casual. ',
             btn('Sign in', 'btn-sm', () => CW.authModal('login')));
         return card(h('h2', null, '⚔️ You have been challenged!'),
-          h('p', null, h('b', null, i.host), i.hostRating ? ` (${i.hostRating})` : '', ` invites you to a ${i.rated && signedIn ? 'rated' : 'casual'} ${i.tc} game. You play ${colorWord(i.color, true)}.`),
+          h('p', null, h('b', null, i.host), i.hostRating ? ` (${i.hostRating})` : '', ` invites you to a ${i.rated && signedIn ? 'rated' : 'casual'} ${i.tc} game. You play ${colorWord(i.color, true)}.` + (i.fen ? ` Custom army: ${CW.armyLabel(i.fen)}.` : '')),
           note,
           h('p', { class: 'muted small' }, i.host + ' hosts this game in their browser, and you connect straight to them.'),
           h('div', { class: 'btn-row' }, btn('Decline', '', () => { S.close(); CW.go('#/'); }), accept), privacyNote());
@@ -686,7 +707,7 @@
     if (!CW.p2p.supported()) return unsupported(view);
     // custom rounds (any clock) are a Universe perk for the host
     let tc = TCS().includes(q.tc) || (q.tc && CW.universe.has() && Universe.parseTc(q.tc, null, true)) ? q.tc : (CW.LS.get('cw_tc') || '10+0');
-    let color = 'random';
+    let color = 'random', fen = null;
     let rated = !!store.session;
     let mode = CW.api.online === false || q.mode === 'codes' ? 'codes' : 'server';
     const box = h('div');
@@ -695,10 +716,10 @@
     function ratedRow() {
       const signed = !!store.session;
       const sw = h('input', { type: 'checkbox' });
-      sw.checked = rated && signed; sw.disabled = !signed;
+      sw.checked = rated && signed && !fen; sw.disabled = !signed || !!fen;
       sw.addEventListener('change', () => { rated = sw.checked; });
       return h('div', { style: { marginTop: '12px' } },
-        h('label', { class: 'switch' }, h('span', null, 'Rated game', signed ? null : h('span', { class: 'muted small' }, ' — sign in to play rated')), sw),
+        h('label', { class: 'switch' }, h('span', null, 'Rated game', !signed ? h('span', { class: 'muted small' }, ' — sign in to play rated') : fen ? h('span', { class: 'muted small' }, ' — custom armies are casual') : null), sw),
         h('p', { class: 'muted small', style: { margin: '4px 0 12px' } }, 'Rated hosted games change your online rating once both players\' browsers send the server the same result. Your friend must be signed in too, otherwise the game is casual.'));
     }
     function render() {
@@ -717,6 +738,7 @@
       box.appendChild(card(
         h('h3', null, 'Time control'), g, h('div', { style: { height: '12px' } }),
         h('h3', null, 'Your colour'), cp, h('div', { style: { height: '12px' } }),
+        h('h3', null, 'Armies'), CW.customFenBtn(fen, f => { fen = f; render(); }), h('div', { style: { height: '12px' } }),
         h('h3', null, 'How your friend connects'), how,
         ratedRow(),
         h('p', { class: 'muted small' }, mode === 'server'
@@ -725,7 +747,7 @@
             : 'The Chess World server is not reachable, so you and your friend swap two codes instead: you send an invite link, they send back a reply code.'),
         btn('Host match', 'btn-primary btn-lg btn-block', () => {
           CW.LS.set('cw_tc', tc);
-          const S = CW.p2p.current = new Session('host', { mode, tc, color, rated: rated && !!store.session });
+          const S = CW.p2p.current = new Session('host', { mode, tc, color, fen, rated: rated && !!store.session && !fen });
           view.innerHTML = '';
           cleanup = mountSession(view, S);
           if (mode === 'server') S.hostViaServer(); else S.hostWithCodes();

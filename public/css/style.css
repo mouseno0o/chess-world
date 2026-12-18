@@ -637,16 +637,6 @@ button.cq-card.on { border-color: var(--accent); background: color-mix(in srgb, 
 /* ---------------------------------------------------------------- kill animations (Universe) */
 .cwb-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; overflow: visible; }
 .cwb-piece.killed { pointer-events: none; }
-.cwb-piece.kill-shot { animation: kShot .62s cubic-bezier(.2, .7, .4, 1) forwards; }
-.cwb-piece.kill-stomp { animation: kStomp .62s ease-out forwards; transform-origin: 50% 100%; }
-.cwb-piece.kill-slash { animation: kSlash .65s ease-in forwards; }
-.cwb-piece.kill-smash { animation: kSmash .6s ease-in forwards; }
-.cwb-piece.kill-zap { animation: kZap .6s linear forwards; }
-@keyframes kShot { 0% { filter: brightness(2.6); } 25% { filter: brightness(1) sepia(.4); } 100% { translate: var(--kx) var(--ky); rotate: 75deg; opacity: 0; } }
-@keyframes kStomp { 0% { scale: 1 1; } 25% { scale: 1.35 .35; filter: brightness(1.4); } 60% { scale: 1.45 .25; opacity: .9; } 100% { scale: 1.6 .1; opacity: 0; } }
-@keyframes kSlash { 0% { filter: brightness(2.2); } 30% { rotate: -8deg; filter: brightness(1); } 100% { rotate: 25deg; translate: 0 30%; opacity: 0; filter: grayscale(1); } }
-@keyframes kSmash { 0% { scale: 1; filter: brightness(1.8); } 20% { scale: 1.15 .8; } 100% { scale: .15; rotate: -140deg; opacity: 0; } }
-@keyframes kZap { 0%, 20%, 40% { filter: brightness(3) hue-rotate(200deg); opacity: 1; } 10%, 30% { filter: invert(1); opacity: .6; } 100% { filter: brightness(4); scale: 1.3; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .cwb-piece.killed { animation-duration: .01s; } }
 
 /* ---------------------------------------------------------------- name tags */
@@ -688,3 +678,69 @@ body.bg-sakura { background: radial-gradient(ellipse at 15% 20%, rgba(255, 160, 
 @keyframes bgMove { from { background-position: 0% 0%; } to { background-position: 100% 100%; } }
 @media (prefers-reduced-motion: reduce) { body[class*="bg-"] { animation: none; } }
 body[class*="bg-"] .main, body[class*="bg-"] #app { background: transparent; }
+
+/* ---- army builder (Universe custom rounds) */
+.modal.modal-wide { width: min(520px, 100%); }
+.ed-armies { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ed-army select { width: 100%; }
+.ed-board { display: grid; grid-template-columns: repeat(8, 1fr); width: 100%; max-width: 400px; margin: 8px auto 0; aspect-ratio: 1; border-radius: 8px; overflow: hidden; border: 2px solid var(--line); touch-action: manipulation; }
+.ed-sq { border: 0; padding: 0; margin: 0; cursor: pointer; display: grid; place-items: center; aspect-ratio: 1; }
+.ed-sq.light { background: #ebecd0; } .ed-sq.dark { background: #739552; }
+.ed-sq:hover { filter: brightness(1.1); }
+.ed-sq img { width: 88%; height: 88%; pointer-events: none; }
+.ed-pal { display: grid; grid-template-columns: repeat(13, 1fr); gap: 3px; max-width: 400px; margin: 8px auto 0; }
+.ed-tool { border: 1px solid var(--line); background: var(--bg-2); border-radius: 7px; padding: 2px; cursor: pointer; aspect-ratio: 1; display: grid; place-items: center; color: var(--text); font-size: 18px; }
+.ed-tool img { width: 100%; height: 100%; pointer-events: none; }
+.ed-tool.on { border-color: #ffd34e; background: var(--panel-3); box-shadow: 0 0 0 2px rgba(255, 211, 78, .35); }
+.ed-adv { margin-top: 8px; } .ed-adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.ed-fen { width: 100%; font-family: monospace; font-size: 12px; margin-top: 6px; }
+.ed-err { min-height: 18px; margin-top: 8px; color: #ff9a9a; } .ed-err.ok { color: #7fd99a; }
+@media (max-width: 480px) { .ed-pal { grid-template-columns: repeat(7, 1fr); } }
+.cap-n { font-size: 11px; font-weight: 700; color: var(--muted); margin: 0 4px 0 -2px; }
+
+/* ---- Universe icon: a member's animated king, seen by everyone */
+.uicon { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; vertical-align: middle; margin: 0 2px;
+  background: radial-gradient(circle at 50% 40%, rgba(160, 120, 255, .45), rgba(40, 20, 90, .9)); box-shadow: 0 0 0 1.5px rgba(190, 150, 255, .8), 0 0 8px rgba(160, 110, 255, .6); animation: uiconGlow 2.4s ease-in-out infinite; }
+.uicon img { width: 92%; height: 92%; }
+.uicon.big { width: 56px; height: 56px; }
+@keyframes uiconGlow { 50% { box-shadow: 0 0 0 1.5px rgba(120, 220, 255, .9), 0 0 14px rgba(120, 200, 255, .7); } }
+.avatar.uni-av { background: radial-gradient(circle at 50% 40%, rgba(160, 120, 255, .5), rgba(30, 16, 70, .95)) !important; box-shadow: 0 0 0 2px rgba(190, 150, 255, .85), 0 0 12px rgba(160, 110, 255, .55); animation: uiconGlow 2.4s ease-in-out infinite; padding: 2px; }
+.avatar.uni-av img { width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) { .uicon, .avatar.uni-av { animation: none; } }
+
+/* ---- senpai admin panel */
+.adm-totals { margin-bottom: 12px; }
+.adm-stat { text-align: center; padding: 14px; }
+.adm-n { font-size: 1.8rem; font-weight: 800; }
+.adm-bar { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.adm-bar input[type=search] { flex: 1; min-width: 180px; }
+.adm-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.adm-row.banned { opacity: .85; background: rgba(226, 92, 92, .06); }
+.adm-info { flex: 1; min-width: 200px; }
+.adm-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.adm-reason { color: #ff9a9a; margin-top: 2px; }
+
+/* ---- emote reactions (Universe) */
+.emote-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.emote-btn { border: 1px solid var(--line); background: var(--bg-2); border-radius: 8px; font-size: 18px; width: 36px; height: 36px; cursor: pointer; transition: transform .12s; }
+.emote-btn:hover { transform: scale(1.18) rotate(-6deg); }
+.emote-btn:active { transform: scale(.9); }
+.chat-log .emote { font-size: 1.15rem; }
+.emote-fx { position: absolute; bottom: 8%; z-index: 30; font-size: clamp(42px, 9vw, 72px); pointer-events: none; translate: -50% 0; animation: emoteUp 2.2s cubic-bezier(.2, .8, .3, 1) forwards; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, .45)); }
+.emote-fx.theirs { top: 6%; bottom: auto; animation-name: emoteDown; }
+@keyframes emoteUp { 0% { transform: translateY(40%) scale(.2) rotate(-20deg); opacity: 0; } 15% { transform: translateY(0) scale(1.3) rotate(8deg); opacity: 1; } 30% { transform: translateY(-10%) scale(1) rotate(-4deg); } 80% { opacity: 1; } 100% { transform: translateY(-160%) scale(.9) rotate(6deg); opacity: 0; } }
+@keyframes emoteDown { 0% { transform: translateY(-40%) scale(.2) rotate(20deg); opacity: 0; } 15% { transform: translateY(0) scale(1.3) rotate(-8deg); opacity: 1; } 30% { transform: translateY(10%) scale(1) rotate(4deg); } 80% { opacity: 1; } 100% { transform: translateY(160%) scale(.9) rotate(-6deg); opacity: 0; } }
+
+/* ---- Universe victory finisher */
+.fin-layer { position: absolute; inset: 0; pointer-events: none; z-index: 25; overflow: hidden; }
+.fin-stamp { position: absolute; left: 50%; top: 42%; translate: -50% -50%; font-weight: 900; font-size: clamp(28px, 7vw, 58px); letter-spacing: .08em; color: #fff;
+  text-shadow: 0 0 18px rgba(185, 140, 255, .9), 0 4px 0 #6b3fd1, 0 8px 18px rgba(0, 0, 0, .5); animation: finStamp 2.2s cubic-bezier(.2, 1.4, .4, 1) forwards; white-space: nowrap; }
+@keyframes finStamp { 0% { scale: 3; opacity: 0; rotate: -14deg; } 18% { scale: 1; opacity: 1; rotate: -6deg; } 80% { opacity: 1; } 100% { opacity: 0; scale: 1.05; rotate: -6deg; } }
+.fin-crack { position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; background:
+  linear-gradient(60deg, transparent 47%, rgba(0,0,0,.7) 48%, rgba(0,0,0,.7) 50%, transparent 51%),
+  linear-gradient(-35deg, transparent 47%, rgba(0,0,0,.6) 48%, rgba(0,0,0,.6) 49.5%, transparent 50.5%); opacity: 0; animation: finCrack 1.6s ease-out forwards; }
+@keyframes finCrack { 0% { opacity: 0; scale: .4; } 12% { opacity: 1; scale: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+.fin-fw { position: absolute; width: 0; height: 0; }
+.fin-fw i { position: absolute; width: 6px; height: 6px; border-radius: 50%; left: -3px; top: -3px; box-shadow: 0 0 8px currentColor; animation: finFw 1.1s cubic-bezier(.1, .7, .3, 1) forwards; }
+@keyframes finFw { 0% { transform: translate(0, 0) scale(1.4); opacity: 1; } 70% { opacity: 1; } 100% { transform: translate(var(--fx), calc(var(--fy) + 26px)) scale(.4); opacity: 0; } }
+.uni-fair { border-color: rgba(127, 217, 154, .35); margin-top: 12px; }
